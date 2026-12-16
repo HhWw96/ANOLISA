@@ -17,6 +17,15 @@ import type {
   StatusReport,
 } from "./types.js";
 
+function cleanupRemovalCount(stdout: string): number {
+  // The local cache can be incomplete. Only the CLI's first line reports
+  // removals for this operation, followed by snapshot names and timing.
+  const summary = stdout.split("\n", 1)[0].replace(/\x1b\[[0-9;]*m/g, "").trim();
+  const match = /^(?:✓ )?Cleaned up (\d+) snapshot\(s\):$/.exec(summary);
+  const count = Number(match?.[1]);
+  return Number.isSafeInteger(count) ? count : 0;
+}
+
 /**
  * Map CLI stderr to LLM-friendly error messages.
  * These messages are designed to be understood by AI agents.
@@ -409,7 +418,7 @@ export class BtrfsManager {
 
       return {
         success: true,
-        removedCount: 0, // Exact count would come from CLI output parsing
+        removedCount: cleanupRemovalCount(output.stdout),
         remainingCount: generation === this.workspaceGeneration ? this.store.count : 0,
         message: output.stdout || `Cleanup completed, keeping ${keepCount} snapshots`,
       };

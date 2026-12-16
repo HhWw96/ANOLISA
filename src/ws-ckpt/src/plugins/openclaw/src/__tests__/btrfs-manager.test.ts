@@ -591,6 +591,26 @@ describe("BtrfsManager with mocked executor", () => {
     expect(r.success).toBe(false);
   });
 
+  it.each([
+    ["\x1b[32m✓ Cleaned up 2 snapshot(s):\x1b[0m\n  - a\n  - b\nCompleted in 4ms\n", 2],
+    ["✓ Cleaned up 1 snapshot(s):\n  - old\n", 1],
+    ["Cleaned up 12 snapshot(s):\r\n", 12],
+    ["\x1b[32m✓ No snapshots needed cleanup.\x1b[0m\n", 0],
+    ["cleaned\n  - Cleaned up 9 snapshot(s):\nCompleted in 8ms\n", 0],
+    ["✓ Cleaned up 9007199254740993 snapshot(s):\n", 0],
+  ] as const)("reads the cleanup removal count from the summary %j", async (stdout, removedCount) => {
+    const mgr = new BtrfsManager(cfg);
+    const exec = mgr["executor"];
+    vi.spyOn(exec, "init").mockResolvedValue(ok());
+    vi.spyOn(exec, "list").mockResolvedValueOnce(ok("[]")).mockResolvedValueOnce(listWith("kept"));
+    await mgr.initialize("/ws");
+    vi.spyOn(exec, "cleanup").mockResolvedValue(ok(stdout));
+
+    expect(await mgr.cleanup(5)).toEqual({
+      success: true, removedCount, remainingCount: 1, message: stdout,
+    });
+  });
+
   it("cleanup success", async () => {
     const mgr = new BtrfsManager(cfg);
     const exec = (mgr as any).executor;
