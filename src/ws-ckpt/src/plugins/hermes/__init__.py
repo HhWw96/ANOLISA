@@ -47,12 +47,19 @@ def _has_configured_workspace(workspace: Any) -> bool:
     return isinstance(workspace, str) and bool(workspace.strip())
 
 
+def _report_checkpoint(message: str) -> None:
+    """A host with ASCII output must still finish the hook after a CLI reply."""
+    try:
+        print(message, flush=True)
+    except UnicodeEncodeError:
+        print(message.encode("ascii", "backslashreplace").decode("ascii"), flush=True)
+
+
 def _warn_checkpoint_skipped(reason: str) -> None:
     """Record a skipped checkpoint in the host's diagnostic output."""
-    print(
+    _report_checkpoint(
         f"[ws-ckpt] Automatic checkpoint skipped: {reason.rstrip('.')}. "
-        "Run ws-ckpt-config view to check the configuration.",
-        flush=True,
+        "Run ws-ckpt-config view to check the configuration."
     )
 
 
@@ -131,10 +138,8 @@ def _on_session_start(session_id: str = "", model: str = "", **_: Any) -> None:
     # so eager-init here avoids the implicit init-on-first-checkpoint cost.
     init_output = manager.init_workspace(workspace=resolved_workspace)
     if init_output.exit_code != 0:
-        print(
-            f"[ws-ckpt] init failed ✗ {init_output.stderr.strip() or init_output.stdout.strip()}",
-            flush=True,
-        )
+        detail = init_output.stderr.strip() or init_output.stdout.strip()
+        _report_checkpoint(f"[ws-ckpt] init failed ✗ {detail}")
         return
 
     snapshot_id = secrets.token_hex(4)
@@ -154,9 +159,9 @@ def _on_session_start(session_id: str = "", model: str = "", **_: Any) -> None:
     )
 
     if result.success:
-        print(f"[ws-ckpt] Initial snapshot saved ✓ {result.snapshot}", flush=True)
+        _report_checkpoint(f"[ws-ckpt] Initial snapshot saved ✓ {result.snapshot}")
     else:
-        print(f"[ws-ckpt] Initial snapshot failed ✗ {result.message}", flush=True)
+        _report_checkpoint(f"[ws-ckpt] Initial snapshot failed ✗ {result.message}")
 
 
 def _on_pre_llm_call(
@@ -237,9 +242,9 @@ def _on_session_end(
     )
 
     if result.success:
-        print(f"[ws-ckpt] Turn {turn} snapshot saved ✓ {result.snapshot}", flush=True)
+        _report_checkpoint(f"[ws-ckpt] Turn {turn} snapshot saved ✓ {result.snapshot}")
     else:
-        print(f"[ws-ckpt] Turn {turn} snapshot failed ✗ {result.message}", flush=True)
+        _report_checkpoint(f"[ws-ckpt] Turn {turn} snapshot failed ✗ {result.message}")
 
 
 # ---------------------------------------------------------------------------

@@ -162,7 +162,7 @@ class CheckpointManager:
             result = subprocess.run(
                 [WS_CKPT_BIN, *args],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 timeout=DEFAULT_TIMEOUT_S,
                 env={**os.environ, "WS_CKPT_AGENT_NAME": "hermes"},
             )
