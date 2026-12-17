@@ -97,6 +97,35 @@ def test_updated_existing_session_is_selected(prompt_session):
     assert module._send_prompt("prompt", "agent", 10) == str(path)
 
 
+@pytest.mark.parametrize(
+    ("follow_up", "expected"),
+    [
+        ([], ""),
+        ([{"type": "toolCall", "name": "lookup"}], ""),
+        ([{"type": "text", "text": "new answer"}], "new answer"),
+    ],
+)
+def test_appended_user_turn_cannot_reuse_previous_reply(prompt_session, follow_up, expected):
+    module, sessions, actions, _, _ = prompt_session
+    path = sessions / "existing.jsonl"
+
+    def record(role, content):
+        return json.dumps({"type": "message", "message": {"role": role, "content": content}}) + "\n"
+
+    path.write_text(record("user", "first") + record("assistant", "old answer"), encoding="utf-8")
+
+    def append_turn():
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(record("user", "second"))
+            if follow_up:
+                stream.write(record("assistant", follow_up))
+
+    actions.append(append_turn)
+    session = module._send_prompt("second", "agent", 10)
+    assert session == str(path)
+    assert module._parse_assistant_response(session) == expected
+
+
 def test_trajectory_only_update_does_not_reuse_old_session(prompt_session):
     module, sessions, actions, _, _ = prompt_session
     (sessions / "old.jsonl").write_text("old\n", encoding="utf-8")

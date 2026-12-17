@@ -57,7 +57,7 @@ DEFAULT_TIMEOUT = 300
 
 
 def _parse_assistant_response(session_file: str) -> str:
-    """Extract the final assistant text from an openclaw session JSONL file."""
+    """Return the last assistant text since the most recent user message."""
     last_text = ""
     try:
         with open(session_file, encoding="utf-8") as f:
@@ -73,6 +73,9 @@ def _parse_assistant_response(session_file: str) -> str:
                     continue
                 msg = event.get("message")
                 if not isinstance(msg, dict):
+                    continue
+                if msg.get("role") == "user":
+                    last_text = ""
                     continue
                 if msg.get("role") != "assistant":
                     continue
