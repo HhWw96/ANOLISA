@@ -1,5 +1,7 @@
 use super::*;
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -9,14 +11,14 @@ fn scratch_collisions_leave_existing_files_and_links_untouched() {
     if let Ok(mode) = std::env::var(CHILD) {
         let cwd = std::env::current_dir().unwrap();
         // Never run the fixture against a fallback directory outside this sandbox.
-        assert_eq!(bench_io_dir(), cwd.to_string_lossy());
+        assert_eq!(std::path::Path::new(&bench_io_dir()), cwd);
         let throughput = mode.starts_with("throughput");
         let name = if throughput {
             "ktuner_io_tput_bench"
         } else {
             "ktuner_io_bench"
         };
-        let path = bench_io_path(cwd.to_str().unwrap(), name);
+        let path = cwd.join(format!(".{name}.{}", std::process::id()));
         if mode.ends_with("fresh") {
             let result = if throughput {
                 bench_io_throughput()
@@ -26,7 +28,7 @@ fn scratch_collisions_leave_existing_files_and_links_untouched() {
             .unwrap();
             assert!(result.value.is_finite());
             assert!(result.value > 0.0);
-            assert!(!std::path::Path::new(&path).exists());
+            assert!(!path.exists());
             return;
         }
         let original = b"existing file must survive a scratch-name collision";
@@ -78,9 +80,20 @@ fn scratch_collisions_leave_existing_files_and_links_untouched() {
         "throughput-link",
         "latency-fresh",
         "throughput-fresh",
+        "latency-native",
+        "throughput-native",
     ] {
         let dir = root.join(mode);
         fs::create_dir(&dir).unwrap();
+        let dir = if mode.ends_with("-native") {
+            // Both names exist, so a lossy lookup would silently select the sibling.
+            fs::create_dir(dir.join("data-\u{fffd}")).unwrap();
+            let raw = dir.join(OsStr::from_bytes(b"data-\xff"));
+            fs::create_dir(&raw).unwrap();
+            raw
+        } else {
+            dir
+        };
         let result = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "bench::collision_tests::scratch_collisions_leave_existing_files_and_links_untouched", "--nocapture"])
             .current_dir(&dir).env(CHILD, mode).output().unwrap();
