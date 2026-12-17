@@ -45,6 +45,9 @@ class CheckpointResult:
 
 def checkpoint_message_args(message: str) -> List[str]:
     """Keep a leading dash (e.g. a Markdown bullet) out of CLI option parsing."""
+    # On Linux subprocess encodes argv with the filesystem codec. Round-trip
+    # the CLI's UTF-8 bytes through that codec even under an ASCII locale.
+    message = os.fsdecode(message.encode("utf-8"))
     if message.startswith("-"):
         return [f"--message={message}"]
     return ["--message", message]
@@ -162,7 +165,7 @@ class CheckpointManager:
             result = subprocess.run(
                 [WS_CKPT_BIN, *args],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 timeout=DEFAULT_TIMEOUT_S,
                 env={**os.environ, "WS_CKPT_AGENT_NAME": "hermes"},
             )

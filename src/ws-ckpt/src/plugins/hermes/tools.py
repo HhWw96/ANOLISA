@@ -95,7 +95,7 @@ def _run_ws_ckpt_cmd(cmd: list) -> Tuple[bool, str]:
     """Execute a ws-ckpt CLI command and return (success, output)."""
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=DEFAULT_TIMEOUT_S,
+            cmd, capture_output=True, encoding="utf-8", timeout=DEFAULT_TIMEOUT_S,
             env={**os.environ, "WS_CKPT_AGENT_NAME": "hermes"},
         )
         return result.returncode == 0, result.stdout.strip() or result.stderr.strip()
