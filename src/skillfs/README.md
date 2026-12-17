@@ -307,6 +307,9 @@ heuristic command normalizations, for example:
   or prose are independent; trailing parenthetical notes do not prevent rewriting.
 - `python -m venv` -> `uv venv`
 - `npm install` -> `pnpm install` / `yarn install`
+- `npm run` and `npm test` keep npm when they use `--` to forward arguments.
+  For example, `npm run build -- --mode local` still passes `--mode local`
+  to the build script.
 
 ## Read-Time Transform Pipeline
 

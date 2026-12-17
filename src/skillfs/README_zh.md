@@ -280,6 +280,8 @@ Linux 上直接检查 `PATH` 中的可执行文件，无需额外安装 `which`�
   列表或散文中的行内代码片段单独处理；命令后的括号说明不会阻止改写。
 - `python -m venv` -> `uv venv`
 - `npm install` -> `pnpm install` / `yarn install`
+- `npm run` 和 `npm test` 使用 `--` 转发参数时保留 npm。例如，
+  `npm run build -- --mode local` 仍将 `--mode local` 传给构建脚本。
 
 ## 读时转换流水线
 
