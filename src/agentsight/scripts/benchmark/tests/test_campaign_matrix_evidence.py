@@ -228,3 +228,39 @@ def test_campaign_matrix_inputs_match_frozen_qps(
     assert f"**总判定：{verdict}**" in (tmp_path / "final-report.md").read_text(
         encoding="utf-8"
     )
+
+
+@pytest.mark.parametrize("extra", ["repetition", "invalid", "label", "level"])
+def test_unplanned_matrix_runs_cannot_authorize_a_comparison(
+    tmp_path: Path, extra: str
+) -> None:
+    data, items, capacities, recovery, faults, regression = complete_formal_evidence(1)
+    data["versions"] = {version: {} for version in campaign_evidence.VERSIONS}
+    (tmp_path / "manifest.json").write_text("{}", encoding="utf-8")
+    for _, run in list(items):
+        if run["scenario"] != "matrix" or run["qps"] != 500:
+            continue
+        baseline = run["version"] == "baseline"
+        run["summary"] = {"latency_ms": {"p99": 100 if baseline else 120}}
+        if baseline and extra != "level":
+            continue
+        stale = dict(run, summary={"latency_ms": {"p99": 100 if baseline else 2}})
+        if extra == "level":
+            stale.update(qps=800, label="qps-800", evaluation={"verdict": "FAIL"})
+        elif extra == "label":
+            stale["label"] = "earlier"
+        else:
+            stale["repetition"] = 2 if extra == "repetition" else None
+        items.append((tmp_path / run["version"] / "run-result.json", stale))
+
+    rows = aggregate_report.matrix_rows(items)
+    final = aggregate_report.write_final(
+        tmp_path, data, rows, capacities, items, recovery, faults, regression
+    )
+    # Keep the measurements visible for diagnosis, even when the extra run
+    # flips a 20% regression into an apparent improvement.
+    assert final["comparison"]["metrics"]["latency_p99_ms"]["delta_pct"] < 0
+    assert final["verdict"] == "INCONCLUSIVE"
+    assert final["optimization_claim_allowed"] is False
+    assert any("matrix" in issue for issue in final["issues"])
+    assert "尾延迟降低" not in (tmp_path / "final-report.md").read_text(encoding="utf-8")

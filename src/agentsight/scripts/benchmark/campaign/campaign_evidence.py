@@ -588,6 +588,16 @@ def audit_campaign(
         overload_qps = None
     if len(matrix_qps) != 5 or len(set(matrix_qps)) != 5:
         issues.append("five unique common matrix QPS levels are unavailable")
+    matrix = campaign_data["matrix"]
+    # Each planned slot must match exactly once below. Also bound the total
+    # before grouping: even a run with no usable repetition can contribute to
+    # a median or introduce a new comparison level in the report.
+    expected_runs = len(VERSIONS) * len(matrix_qps) * matrix["repetitions"]
+    matrix_runs = sum(run.get("scenario") == "matrix" for _, run in items)
+    if matrix_qps and matrix_runs > expected_runs:
+        issues.append(
+            f"matrix contains extra runs (expected {expected_runs}, found {matrix_runs})"
+        )
     grouped: dict[tuple[str, str, str, int], list[dict[str, Any]]] = defaultdict(list)
     for _, run in items:
         repetition = run.get("repetition")
@@ -606,7 +616,6 @@ def audit_campaign(
                 int(repetition),
             )
         ].append(run)
-    matrix = campaign_data["matrix"]
     for version in VERSIONS:
         for qps in matrix_qps:
             for repetition in range(1, matrix["repetitions"] + 1):
