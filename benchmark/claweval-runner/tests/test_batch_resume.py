@@ -472,6 +472,76 @@ def _patch_batch_env(
     monkeypatch.setattr(batch_runner, "convert_and_grade_sandbox", fake_grade)
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize(("field", "value"), [("passed", "false"), ("task_score", None)])
+def test_invalid_retained_outcome_stops_before_pending_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    legacy: bool, field: str, value: object,
+) -> None:
+    tasks = tmp_path / "tasks"
+    for tid in ("T001", "T002"):
+        _make_task_dir(tasks, tid, tid)
+    trace = tmp_path / "trace"
+    trace.mkdir()
+    entry = _trial_entry("T001", 1, score=0.0, passed=False)
+    entry["trial"][field] = value
+    if legacy:
+        saved = trace / "batch_results.json"
+        payload = [{"task_id": "T001", "trials": [entry["trial"]]}]
+    else:
+        saved = trace / batch_resume.CHECKPOINT_FILENAME
+        payload = {"schema_version": 1, "trials_per_task": 1, "entries": [entry]}
+    saved.write_text(json.dumps(payload), encoding="utf-8")
+    before = saved.read_bytes()
+    monkeypatch.setattr(batch_runner, "require_valid_config", lambda *args: None)
+    monkeypatch.setattr(batch_runner, "check_gateway", lambda _: pytest.fail("started pending work"))
+
+    with pytest.raises(SystemExit) as exc:
+        batch_runner.run_batch(
+            _make_batch_args(tasks, resume_from=str(trace)),
+            get_judge_config=lambda _: {},
+            get_model_config=lambda _: {},
+            get_user_agent_config=lambda _: {},
+            discover_tasks=run_task.discover_tasks,
+        )
+    assert exc.value.code == 1
+    output = capsys.readouterr().out
+    assert "T001" in output and "trial 1" in output and field in output
+    assert list(trace.iterdir()) == [saved]
+    assert saved.read_bytes() == before
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("passed", 1), ("passed", None), ("task_score", True), ("task_score", "0.8"),
+    ("task_score", float("nan")), ("task_score", float("inf")), ("task_score", 10**400),
+])
+def test_retained_outcomes_require_boolean_and_finite_score(
+    tmp_path: Path, field: str, value: object,
+) -> None:
+    entry = _trial_entry("T001", 1)
+    entry["trial"][field] = value
+    (tmp_path / "batch_results.json").write_text(
+        json.dumps([{"task_id": "T001", "trials": [entry["trial"]]}]), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match=field):
+        batch_resume.load_resume_state(tmp_path, ["T001"], 1)
+
+
+def test_invalid_scores_do_not_block_superseded_or_retried_trials(tmp_path: Path) -> None:
+    old = _trial_entry("T001", 1)
+    old["trial"]["passed"] = "false"
+    current = _trial_entry("T001", 1, score=0, passed=False)
+    failed = _trial_entry("T002", 1, passed=False, error="judge unavailable")
+    failed["trial"]["task_score"] = None
+    (tmp_path / batch_resume.CHECKPOINT_FILENAME).write_text(
+        json.dumps({"schema_version": 1, "trials_per_task": 1, "entries": [old, current, failed]}),
+        encoding="utf-8",
+    )
+    retained, pending = batch_resume.load_resume_state(tmp_path, ["T001", "T002"], 1, retry_failed=True)
+    assert retained == [current]
+    assert pending == {"T001": [], "T002": [1]}
+
+
 def test_run_batch_resume_executes_only_remaining_tasks_and_merges_results(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

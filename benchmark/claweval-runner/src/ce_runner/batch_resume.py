@@ -111,6 +111,21 @@ def _normalize_entry(task_id: Any, trial: Any, max_trials: int, source: str) -> 
     }
 
 
+def _validate_retained_outcome(task_id: str, trial: Mapping[str, Any]) -> None:
+    """Only a retained trial contributes to the resumed batch's pass and score totals."""
+    label = f"task {task_id!r}, trial {trial['trial']}"
+    if not isinstance(trial.get("passed"), bool):
+        raise ValueError(f"{label}: expected boolean passed")
+    score = trial.get("task_score")
+    try:
+        valid = type(score) in (int, float) and math.isfinite(score)
+    except OverflowError:
+        # JSON integers can exceed the floating-point range used for the mean.
+        valid = False
+    if not valid:
+        raise ValueError(f"{label}: expected finite numeric task_score")
+
+
 def _read_json_file(path: Path) -> Any:
     try:
         with path.open("r", encoding="utf-8-sig") as handle:
@@ -241,6 +256,7 @@ def load_resume_state(
     for key, entry in latest_by_key.items():
         if retry_failed and entry["trial"].get("error"):
             continue
+        _validate_retained_outcome(entry["task_id"], entry["trial"])
         retained_entries.append(entry)
         retained_keys.add(key)
 
