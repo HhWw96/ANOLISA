@@ -1,5 +1,6 @@
 """Tests for hermes plugin checkpoint_manager module."""
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -190,31 +191,60 @@ class TestCheckpointManager:
         assert args == ["ws-ckpt", "init", "--workspace", "/resolved/ws"]
         assert mgr.config.workspace == "ws-default"
 
+    @staticmethod
+    def _checkpoint_reply(mock_run, status, created, **fields):
+        payload = dict(schema="ws-ckpt.checkpoint.v1", status=status, created=created, **fields)
+        code = 0 if status in ("succeeded", "skipped") else 1
+        mock_run.side_effect = [
+            MagicMock(returncode=0, stdout="ws-ckpt 0.8.0\n", stderr=""),
+            MagicMock(returncode=code, stdout=json.dumps(payload), stderr=""),
+        ]
+
+    @pytest.mark.parametrize("snapshot_id", [
+        "abc123",
+        "Empty workspace, no snapshot created.",
+        "周报 Empty workspace, no snapshot created. 备份",
+    ])
     @patch("hermes.checkpoint_manager.subprocess.run")
-    def test_create_checkpoint_success(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
-        mgr = self._make("/ws")
-        result = mgr.create_checkpoint(snapshot_id="abc123", message="test")
-        assert result.success is True
-        assert result.snapshot == "abc123"
+    def test_create_checkpoint_success(self, mock_run, snapshot_id):
+        self._checkpoint_reply(mock_run, "succeeded", True, snapshot_id=snapshot_id)
+        result = self._make("/ws").create_checkpoint(snapshot_id, message="test")
+        assert result.success and not result.skipped
+        assert result.snapshot == snapshot_id
+        assert mock_run.call_args_list[0].args[0] == ["ws-ckpt", "--version"]
+        assert "--json" in mock_run.call_args.args[0]
 
     @patch("hermes.checkpoint_manager.subprocess.run")
-    def test_create_checkpoint_skipped_from_stderr(self, mock_run):
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout="",
-            stderr="\x1b[33m⚠ Empty workspace, no snapshot created.\x1b[0m\n",
-        )
-        mgr = self._make("/ws")
-        result = mgr.create_checkpoint(snapshot_id="empty")
-        assert result.success is True
-        assert result.skipped is True
+    def test_create_checkpoint_skipped(self, mock_run):
+        self._checkpoint_reply(mock_run, "skipped", False, reason="No files")
+        result = self._make("/ws").create_checkpoint("empty")
+        assert result.success and result.skipped
         assert result.snapshot == ""
-        assert result.reason == "Empty workspace, no snapshot created."
+        assert result.reason == "No files"
+
+    @pytest.mark.parametrize("version", ["0.7.6", "0.8.0-rc.1", "unrecognized"])
+    @patch("hermes.checkpoint_manager.subprocess.run")
+    def test_old_cli_never_attempts_creation(self, mock_run, version):
+        mock_run.return_value = MagicMock(returncode=0, stdout="ws-ckpt " + version, stderr="")
+        result = self._make("/ws").create_checkpoint("old")
+        assert not result.success and "0.8.0" in result.message
+        assert [c.args[0] for c in mock_run.call_args_list] == [["ws-ckpt", "--version"]]
+
+    @pytest.mark.parametrize("status,created,fields", [
+        ("unknown", None, {"message": "lost reply"}),
+        ("succeeded", True, {"snapshot_id": "another-id"}),
+        ("skipped", True, {"reason": "contradiction"}),
+    ])
+    @patch("hermes.checkpoint_manager.subprocess.run")
+    def test_uncertain_checkpoint(self, mock_run, status, created, fields):
+        self._checkpoint_reply(mock_run, status, created, **fields)
+        result = self._make("/ws").create_checkpoint("attempt")
+        assert not result.success and not result.skipped and not result.snapshot
+        assert "list" in result.message and "before retrying" in result.message
 
     @patch("hermes.checkpoint_manager.subprocess.run")
     def test_create_checkpoint_with_metadata(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        self._checkpoint_reply(mock_run, "succeeded", True, snapshot_id="s1")
         mgr = self._make("/ws")
         mgr.create_checkpoint(snapshot_id="s1", message="m", metadata={"turn": 1})
         args = mock_run.call_args[0][0]
@@ -222,7 +252,7 @@ class TestCheckpointManager:
 
     @patch("hermes.checkpoint_manager.subprocess.run")
     def test_checkpoint_keeps_bullets_in_one_message_argument(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        self._checkpoint_reply(mock_run, "succeeded", True, snapshot_id="s1")
         message = "- first item\n- second item"
         self._make("/ws").create_checkpoint("s1", message, {"turn": 1})
         args = mock_run.call_args[0][0]
@@ -230,7 +260,7 @@ class TestCheckpointManager:
 
     @patch("hermes.checkpoint_manager.subprocess.run")
     def test_create_checkpoint_failure(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="snapshot already exists")
+        self._checkpoint_reply(mock_run, "known_no_effect", False, message="snapshot already exists")
         mgr = self._make("/ws")
         result = mgr.create_checkpoint(snapshot_id="dup")
         assert result.success is False
@@ -238,7 +268,7 @@ class TestCheckpointManager:
 
     @patch("hermes.checkpoint_manager.subprocess.run")
     def test_create_checkpoint_no_message(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        self._checkpoint_reply(mock_run, "succeeded", True, snapshot_id="s1")
         mgr = self._make("/ws")
         mgr.create_checkpoint(snapshot_id="s1")
         args = mock_run.call_args[0][0]
@@ -246,7 +276,7 @@ class TestCheckpointManager:
 
     @patch("hermes.checkpoint_manager.subprocess.run")
     def test_create_checkpoint_truncates_message(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        self._checkpoint_reply(mock_run, "succeeded", True, snapshot_id="s1")
         mgr = self._make("/ws")
         long_msg = "x" * 200
         mgr.create_checkpoint(snapshot_id="s1", message=long_msg)
@@ -256,7 +286,7 @@ class TestCheckpointManager:
 
     @patch("hermes.checkpoint_manager.subprocess.run")
     def test_create_checkpoint_keeps_caller_truncation_marker(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        self._checkpoint_reply(mock_run, "succeeded", True, snapshot_id="s1")
         mgr = self._make("/ws")
         # The turn-end hook already shortened the message and marked it.
         mgr.create_checkpoint(snapshot_id="s1", message="x" * 80 + "...")
@@ -267,7 +297,7 @@ class TestCheckpointManager:
 
     @patch("hermes.checkpoint_manager.subprocess.run")
     def test_create_checkpoint_leaves_short_message_alone(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        self._checkpoint_reply(mock_run, "succeeded", True, snapshot_id="s1")
         mgr = self._make("/ws")
         mgr.create_checkpoint(snapshot_id="s1", message="agent turn")
         args = mock_run.call_args[0][0]

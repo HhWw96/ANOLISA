@@ -128,7 +128,7 @@ export class CommandExecutor {
    *
    * Equivalent to:
    * ```
-   * ws-ckpt checkpoint --workspace <ws> --snapshot <id> [--message <msg>] [--metadata <json>]
+   * ws-ckpt checkpoint --json --workspace <ws> --snapshot <id> [--message <msg>] [--metadata <json>]
    * ```
    *
    * @param workspace - Workspace directory path.
@@ -140,7 +140,15 @@ export class CommandExecutor {
     id: string,
     options?: { message?: string; metadata?: string },
   ): Promise<CommandOutput> {
-    const args = ["checkpoint"];
+    // Probe before the first possible write. Never retry without --json:
+    // after a lost response the snapshot may already exist.
+    const version = await this.run(["--version"]);
+    if (version.exitCode !== 0) return version;
+    const release = /^ws-ckpt (\d+)\.(\d+)\.(\d+)(?:\+[\w.-]+)?$/.exec(version.stdout.trim());
+    if (!release || (Number(release[1]) === 0 && Number(release[2]) < 8)) {
+      return { exitCode: 2, stdout: "", stderr: "Upgrade ws-ckpt to 0.8.0 or later to create checkpoints." };
+    }
+    const args = ["checkpoint", "--json"];
     pushOption(args, "--workspace", workspace);
     pushOption(args, "--snapshot", id);
 

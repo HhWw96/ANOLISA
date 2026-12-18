@@ -16,6 +16,11 @@ Skill 后，即可通过它绑定工作区并开启自动快照。
 
 使用 OpenClaw（>= 2026.4.24）或 Hermes 时，由实际 Agent 用户注册插件。
 
+用同一用户运行 `ws-ckpt --version`。OpenClaw 创建检查点和 Hermes 会话检查点
+需要 ws-ckpt 0.8.0 或更高版本。若插件无法确认版本受支持，就会在请求快照前停止。
+若提示结果未知，守护进程可能已经保存快照。请先列出同一工作区的快照并核对 ID，
+再决定是否重试。
+
 **使用 OpenClaw 2026.8.1 至 2026.9.3 时，请在安装插件前**升级到 2026.9.4 或更高版本，
 或在 `~/.openclaw/ws-ckpt.json` 中将 `workspace` 设为 OpenClaw 从未登记过的独立项目目录。
 如果设置了 `OPENCLAW_STATE_DIR`，请将 `ws-ckpt.json` 放在该目录下。

@@ -10,6 +10,7 @@ import { CommandExecutor, extractTiming, isWorkspacePathSelector } from "./comma
 import { SnapshotStore } from "./snapshot-store.js";
 import type {
   CheckpointResult,
+  CommandOutput,
   CleanupResult,
   PluginConfig,
   RollbackResult,
@@ -61,6 +62,46 @@ export function mapErrorToLLMMessage(stderr: string, context?: { id?: string }):
   }
   // Default: return original stderr cleaned of ANSI codes
   return stderr.replace(/\x1b\[[0-9;]*m/g, '').trim();
+}
+
+/** Both the default and explicit workspace commands share the same wire contract. */
+export function checkpointResult(output: CommandOutput, id: string): CheckpointResult {
+  const uncertain = {
+    success: false,
+    message: "Checkpoint outcome unknown. The snapshot may exist. Check the workspace snapshot list before retrying.",
+  };
+  let value: unknown;
+  try {
+    value = JSON.parse(output.stdout);
+  } catch {
+    // A local CLI failure can still produce only stderr.
+    if (output.exitCode !== 0 && !output.stdout.trim()) {
+      return { success: false, message: mapErrorToLLMMessage(output.stderr, { id }) };
+    }
+    return uncertain;
+  }
+  if (!value || typeof value !== "object") return uncertain;
+  const result = value as Record<string, unknown>;
+  if (result.schema !== "ws-ckpt.checkpoint.v1") return uncertain;
+
+  // Both unknown and known_no_effect exit nonzero. Only the latter
+  // guarantees that the daemon did not create the snapshot.
+  if (result.status === "known_no_effect" && result.created === false && output.exitCode !== 0) {
+    const error = typeof result.message === "string" && result.message ? result.message : output.stderr;
+    return { success: false, message: mapErrorToLLMMessage(error, { id }) };
+  }
+  if (output.exitCode !== 0) return uncertain;
+  if (result.status === "skipped" && result.created === false &&
+      typeof result.reason === "string" && result.reason.trim()) {
+    return { success: true, skipped: true, reason: result.reason, message: result.reason };
+  }
+  if (result.status === "succeeded" && result.created === true && result.snapshot_id === id) {
+    const seconds = result.elapsed_secs;
+    const timing = typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0
+      ? ` (Completed in ${seconds.toFixed(3)}s)` : "";
+    return { success: true, snapshot: id, message: `Checkpoint created: ${id}${timing}` };
+  }
+  return uncertain;
 }
 
 /**
@@ -160,20 +201,8 @@ export class BtrfsManager {
         },
       );
 
-      if (output.exitCode !== 0) {
-        return {
-          success: false,
-          message: mapErrorToLLMMessage(output.stderr, { id: snapshotId }),
-        };
-      }
-
-      // The CLI reports CheckpointSkipped on stderr while keeping exit code 0.
-      if (`${output.stdout}\n${output.stderr}`.includes("Empty workspace, no snapshot created.")) {
-        return { success: true, skipped: true, reason: 'Empty workspace, no snapshot created.', message: 'Empty workspace, no snapshot created.' };
-      }
-
-      // Use the ID sent to the CLI directly — stdout may contain
-      // ANSI codes / prompt text that breaks parseSnapshotIdFromOutput.
+      const result = checkpointResult(output, snapshotId);
+      if (!result.success || result.skipped) return result;
 
       // Update local cache
       let parsedMetadata: Record<string, unknown> | undefined;
@@ -191,11 +220,7 @@ export class BtrfsManager {
         ++this.cacheRevision;
       }
 
-      return {
-        success: true,
-        snapshot: snapshotId,
-        message: `Checkpoint created: ${snapshotId}${extractTiming(output.stdout)}`,
-      };
+      return result;
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       return { success: false, message: `Checkpoint error: ${msg}` };

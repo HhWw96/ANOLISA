@@ -19,6 +19,12 @@ a workspace and enable automatic snapshots.
 
 For OpenClaw (>= 2026.4.24) or Hermes, register the plugin as the Agent user.
 
+Run `ws-ckpt --version` as that user. OpenClaw checkpoint creation and
+Hermes session checkpoints require ws-ckpt 0.8.0 or later. If the plugin
+cannot verify a supported version, it stops before requesting a snapshot.
+If the outcome is unknown, the daemon may already have saved the snapshot.
+List snapshots in the same workspace and check the ID before retrying.
+
 **Before installing on OpenClaw 2026.8.1 through 2026.9.3**, upgrade to
 2026.9.4 or later, or set `workspace` in `~/.openclaw/ws-ckpt.json`
 to a separate project directory that OpenClaw has never registered.

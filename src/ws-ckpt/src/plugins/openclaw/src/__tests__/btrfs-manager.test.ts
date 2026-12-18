@@ -81,6 +81,13 @@ describe("mapErrorToLLMMessage", () => {
 // BtrfsManager — unit tests
 // ---------------------------------------------------------------------------
 
+function created(id: string): CommandOutput {
+  const stdout = JSON.stringify({
+    schema: "ws-ckpt.checkpoint.v1", status: "succeeded", created: true, snapshot_id: id,
+  });
+  return { stdout, stderr: "", exitCode: 0 };
+}
+
 describe("BtrfsManager", () => {
   const cfg: PluginConfig = { workspace: "/ws", autoCheckpoint: false };
 
@@ -202,10 +209,43 @@ describe("BtrfsManager with mocked executor", () => {
     exec.list = vi.fn().mockResolvedValue(ok("[]"));
     await mgr.initialize("/ws");
 
-    exec.checkpoint = vi.fn().mockResolvedValue(ok("done"));
+    exec.checkpoint = vi.fn().mockResolvedValue(created("snap1"));
     const r = await mgr.createCheckpoint({ id: "snap1", message: "test" });
     expect(r.success).toBe(true);
     expect(r.snapshot).toBe("snap1");
+  });
+
+  it.each(["Empty workspace, no snapshot created.", "周报 Empty workspace, no snapshot created. 备份"])(
+    "caches the created snapshot even when its ID contains a warning: %s", async (id) => {
+      const mgr = new BtrfsManager(cfg);
+      const exec = (mgr as any).executor;
+      exec.init = vi.fn().mockResolvedValue(ok());
+      exec.list = vi.fn().mockResolvedValue(ok("[]"));
+      await mgr.initialize("/ws");
+      exec.checkpoint = vi.fn().mockResolvedValue(created(id));
+      const result = await mgr.createCheckpoint({ id });
+      expect(result.snapshot).toBe(id);
+      expect(mgr.getStore().getAll().map(s => s.snapshot)).toEqual([id]);
+    },
+  );
+
+  it.each([
+    { ...ok('{"schema":"ws-ckpt.checkpoint.v1","status":"unknown","created":null}'), exitCode: 1 },
+    created("another-id"),
+    ok("not JSON"),
+    ok('{"schema":"other","status":"succeeded","created":true,"snapshot_id":"s1"}'),
+    ok('{"schema":"ws-ckpt.checkpoint.v1","status":"skipped","created":true}'),
+  ])("leaves the cache unchanged for an uncertain result: %j", async (output) => {
+    const mgr = new BtrfsManager(cfg);
+    const exec = (mgr as any).executor;
+    exec.init = vi.fn().mockResolvedValue(ok());
+    exec.list = vi.fn().mockResolvedValue(ok("[]"));
+    await mgr.initialize("/ws");
+    exec.checkpoint = vi.fn().mockResolvedValue(output);
+    const result = await mgr.createCheckpoint({ id: "s1" });
+    expect(result.success).toBe(false);
+    expect(result.message).toMatch(/list.*before retrying/i);
+    expect(mgr.getStore().count).toBe(0);
   });
 
   it("createCheckpoint handles error exit", async () => {
@@ -229,12 +269,13 @@ describe("BtrfsManager with mocked executor", () => {
 
     exec.checkpoint = vi.fn().mockResolvedValue({
       exitCode: 0,
-      stdout: "",
-      stderr: "\u001b[33m⚠ Empty workspace, no snapshot created.\u001b[0m\n",
+      stdout: '{"schema":"ws-ckpt.checkpoint.v1","status":"skipped","created":false,"reason":"No files"}',
+      stderr: "",
     });
     const r = await mgr.createCheckpoint({ id: "s1" });
     expect(r.success).toBe(true);
     expect(r.skipped).toBe(true);
+    expect(r.reason).toBe("No files");
     expect(mgr.getStore().getAll()).toHaveLength(0);
   });
 
@@ -258,7 +299,7 @@ describe("BtrfsManager with mocked executor", () => {
     exec.list = vi.fn().mockResolvedValue(ok("[]"));
     await mgr.initialize("/ws");
 
-    exec.checkpoint = vi.fn().mockResolvedValue(ok("done"));
+    exec.checkpoint = vi.fn().mockResolvedValue(created("s1"));
     const r = await mgr.createCheckpoint({
       id: "s1",
       message: "m",
@@ -277,7 +318,7 @@ describe("BtrfsManager with mocked executor", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
     exec.checkpoint = vi.fn().mockImplementation(async () => {
       clock.mockReturnValue(2000);
-      return ok("done");
+      return created("snap-1000");
     });
     try {
       const result = await mgr.createCheckpoint();
@@ -300,7 +341,7 @@ describe("BtrfsManager with mocked executor", () => {
     exec.list = vi.fn().mockResolvedValue(ok("[]"));
     await mgr.initialize("/ws");
 
-    exec.checkpoint = vi.fn().mockResolvedValue(ok("done"));
+    exec.checkpoint = vi.fn().mockResolvedValue(created("s1"));
     const r = await mgr.createCheckpoint({ id: "s1", metadata: "not-json" });
     expect(r.success).toBe(true);
   });
@@ -836,7 +877,7 @@ describe("BtrfsManager with mocked executor", () => {
     expect(await mgr1.ensureWorkspace("/ws-a")).toBe(true);
     const cp = mgr1.createCheckpoint({ id: "daily" });
     expect(await mgr1.ensureWorkspace("/ws-b")).toBe(true);
-    finishCp(ok());
+    finishCp(created("daily"));
     expect((await cp).success).toBe(true);
     expect(mgr1.getStore().getAll().map((item) => item.snapshot)).toEqual(["new"]);
 
@@ -1054,7 +1095,7 @@ describe("BtrfsManager with mocked executor", () => {
     // Completing the older same-generation operations must not reactivate or repopulate cache.
     finishStaleList(listWith("stale-cache"));
     finishStaleStatus(ok("stale-ok"));
-    finishCheckpoint(ok("done"));
+    finishCheckpoint(created("inflight"));
 
     expect(await olderActivating).toBe(false);
     expect(await olderPendingStatus).toBe(false);

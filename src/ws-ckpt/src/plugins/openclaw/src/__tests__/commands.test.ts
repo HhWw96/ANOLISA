@@ -61,25 +61,40 @@ describe("CommandExecutor", () => {
   });
 
   describe("checkpoint", () => {
+    it.each(["ws-ckpt 0.7.6", "ws-ckpt 0.8.0-rc.1", "unknown"])(
+      "stops before creating a snapshot with %s", async (version) => {
+        mockSuccess(version);
+        const r = await new CommandExecutor().checkpoint("/ws", "s");
+        expect(r.exitCode).not.toBe(0);
+        expect(r.stderr).toContain("0.8.0");
+        expect(promisifiedMock.mock.calls.map(call => call[1])).toEqual([["--version"]]);
+      },
+    );
+
     it("basic call", async () => {
+      promisifiedMock.mockResolvedValueOnce({ stdout: "ws-ckpt 0.8.0\n", stderr: "" });
       mockSuccess("ok");
       const exec = new CommandExecutor();
       const r = await exec.checkpoint("/ws", "snap1", { message: "test" });
       expect(r.exitCode).toBe(0);
+      expect(promisifiedMock.mock.calls[0][1]).toEqual(["--version"]);
+      expect(promisifiedMock.mock.calls[1][1]).toContain("--json");
     });
 
     it.each(["- first item\n- second item", "--help"])(
       "keeps a dash-prefixed message attached to its option: %j",
       async (message) => {
+        promisifiedMock.mockResolvedValueOnce({ stdout: "ws-ckpt 0.10.0", stderr: "" });
         mockSuccess("ok");
         const metadata = '{"turn":1}';
         await new CommandExecutor().checkpoint("/ws", "snap1", { message, metadata });
-        const args = promisifiedMock.mock.calls[0][1];
+        const args = promisifiedMock.mock.calls[1][1];
         expect(args.slice(-3)).toEqual([`--message=${message}`, "--metadata", metadata]);
       },
     );
 
     it("with metadata", async () => {
+      promisifiedMock.mockResolvedValueOnce({ stdout: "ws-ckpt 1.0.0", stderr: "" });
       mockSuccess("ok");
       const exec = new CommandExecutor();
       await exec.checkpoint("/ws", "snap1", {
@@ -90,6 +105,7 @@ describe("CommandExecutor", () => {
     });
 
     it("no options", async () => {
+      promisifiedMock.mockResolvedValueOnce({ stdout: "ws-ckpt 0.8.1", stderr: "" });
       mockSuccess("ok");
       const exec = new CommandExecutor();
       const r = await exec.checkpoint("/ws", "snap1");

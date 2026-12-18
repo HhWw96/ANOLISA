@@ -1,5 +1,6 @@
 """Tests for hermes plugin __init__ module (hooks + register)."""
 
+import json
 from collections.abc import Iterator
 from unittest.mock import MagicMock, PropertyMock, patch
 
@@ -309,11 +310,17 @@ def test_workspace_change_during_lookup_only_affects_next_hook(hook):
     commands = []
 
     def run(args):
+        if args == ["--version"]:
+            return CommandOutput(0, "ws-ckpt 0.8.0", "")
         commands.append((args[0], args[args.index("--workspace") + 1]))
         if args[0] == "status":
             # A concurrent config update completes during the daemon lookup.
             manager.set_workspace("/next")
             return CommandOutput(0, '{"workspaces":[{"path":"/original"}]}', "")
+        if args[0] == "checkpoint":
+            result = dict(schema="ws-ckpt.checkpoint.v1", status="succeeded", created=True,
+                          snapshot_id=args[args.index("--snapshot") + 1])
+            return CommandOutput(0, json.dumps(result), "")
         return CommandOutput(0, "", "")
 
     with (
@@ -662,7 +669,14 @@ class TestRegister:
         mock_get_mgr.return_value = CheckpointManager(
             HermesPluginConfig(workspace="/ws", auto_checkpoint=True)
         )
-        mock_run.return_value = MagicMock(returncode=0, stdout="ok", stderr="")
+        def run(argv, **kwargs):
+            if argv[1] == "--version":
+                return MagicMock(returncode=0, stdout="ws-ckpt 0.8.0", stderr="")
+            result = dict(schema="ws-ckpt.checkpoint.v1", status="succeeded", created=True,
+                          snapshot_id=argv[argv.index("--snapshot") + 1])
+            return MagicMock(returncode=0, stdout=json.dumps(result), stderr="")
+
+        mock_run.side_effect = run
         ctx = MagicMock()
         h.register(ctx)
         hooks = {
@@ -676,7 +690,8 @@ class TestRegister:
         hooks["on_session_end"](session_id="a")
 
         commands = [call.args[0] for call in mock_run.call_args_list]
-        assert [argv[1] for argv in commands] == ["checkpoint"] * 3
+        assert [argv[1] for argv in commands] == ["--version", "checkpoint"] * 3
+        commands = commands[1::2]
         assert [argv[argv.index("--message") + 1] for argv in commands] == [
             "update config",
             "write report",

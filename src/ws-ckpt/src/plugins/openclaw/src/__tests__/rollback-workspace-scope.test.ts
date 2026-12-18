@@ -62,6 +62,14 @@ describe("registered rollback and turn-end workspace scope", () => {
     statusFailed = false;
     run.mockImplementation(async (_bin: string, args: string[]) => {
       calls.push(args);
+      if (args[0] === "--version") return { stdout: "ws-ckpt 0.8.0", stderr: "" };
+      if (args[0] === "checkpoint") {
+        const id = args[args.indexOf("--snapshot") + 1];
+        const stdout = JSON.stringify({
+          schema: "ws-ckpt.checkpoint.v1", status: "succeeded", created: true, snapshot_id: id,
+        });
+        return { stdout, stderr: "" };
+      }
       if (args[0] === "status" && args.includes("json")) {
         if (statusFailed) throw Object.assign(new Error("status unavailable"), { code: 1, stdout: "", stderr: "status unavailable" });
         const selector = args[args.indexOf("--workspace") + 1];

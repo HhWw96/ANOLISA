@@ -403,16 +403,35 @@ describe("handlers — explicit workspace", () => {
   });
 
   // --- checkpoint with explicit workspace ---
-  it("checkpoint explicit workspace success", async () => {
-    promisifiedMock.mockResolvedValue({ stdout: "done", stderr: "" });
-    const r = await handleCheckpoint(
-      JSON.stringify({ id: "snap1", workspace: "/explicit" }),
-    );
-    expect(r.isError).toBe(false);
-    expect(r.text).toContain("snap1");
+  it.each(["snap1", "Empty workspace, no snapshot created.", "周报 Empty workspace, no snapshot created. 备份"])(
+    "checkpoint explicit workspace preserves %s", async (id) => {
+      promisifiedMock.mockResolvedValueOnce({ stdout: "ws-ckpt 0.8.0", stderr: "" });
+      promisifiedMock.mockResolvedValue({
+        stdout: JSON.stringify({
+          schema: "ws-ckpt.checkpoint.v1", status: "succeeded", created: true, snapshot_id: id,
+        }),
+        stderr: "",
+      });
+      const r = await handleCheckpoint(JSON.stringify({ id, workspace: "/explicit" }));
+      expect(r.isError).toBe(false);
+      expect(r.text).toBe(`Checkpoint created: ${id}`);
+    },
+  );
+
+  it("checkpoint explicit workspace reports a lost reply even on a nonzero exit", async () => {
+    promisifiedMock.mockResolvedValueOnce({ stdout: "ws-ckpt 0.8.0", stderr: "" });
+    promisifiedMock.mockRejectedValue({
+      code: 1,
+      stdout: '{"schema":"ws-ckpt.checkpoint.v1","status":"unknown","created":null}',
+      stderr: "",
+    });
+    const r = await handleCheckpoint(JSON.stringify({ id: "a", workspace: "/explicit" }));
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/list.*before retrying/i);
   });
 
   it("checkpoint explicit workspace CLI failure", async () => {
+    promisifiedMock.mockResolvedValueOnce({ stdout: "ws-ckpt 0.8.0", stderr: "" });
     const err: any = new Error("fail");
     err.code = 1;
     err.stdout = "";
@@ -425,6 +444,7 @@ describe("handlers — explicit workspace", () => {
   });
 
   it("checkpoint explicit workspace exception", async () => {
+    promisifiedMock.mockResolvedValueOnce({ stdout: "ws-ckpt 0.8.0", stderr: "" });
     promisifiedMock.mockRejectedValue(new Error("boom"));
     const r = await handleCheckpoint(
       JSON.stringify({ id: "snap1", workspace: "/explicit" }),
@@ -434,9 +454,10 @@ describe("handlers — explicit workspace", () => {
   });
 
   it("checkpoint explicit workspace skipped (empty)", async () => {
+    promisifiedMock.mockResolvedValueOnce({ stdout: "ws-ckpt 0.8.0", stderr: "" });
     promisifiedMock.mockResolvedValue({
-      stdout: "",
-      stderr: "\u001b[33m⚠ Empty workspace, no snapshot created.\u001b[0m\n",
+      stdout: '{"schema":"ws-ckpt.checkpoint.v1","status":"skipped","created":false,"reason":"Empty workspace"}',
+      stderr: "",
     });
     const r = await handleCheckpoint(
       JSON.stringify({ id: "snap1", workspace: "/explicit" }),

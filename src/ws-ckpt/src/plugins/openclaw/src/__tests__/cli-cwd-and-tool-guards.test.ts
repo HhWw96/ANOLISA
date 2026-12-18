@@ -68,9 +68,10 @@ describe("CommandExecutor — leading-dash option value binding", () => {
     await exec.init("/ws");
     expect(execMock.mock.calls.at(-1)![1]).toEqual(["init", "--workspace", "/ws"]);
 
+    execMock.mockResolvedValueOnce({ stdout: "ws-ckpt 0.8.0", stderr: "" });
     await exec.checkpoint("/ws", "v1", { message: "hello", metadata: '{"k":1}' });
     expect(execMock.mock.calls.at(-1)![1]).toEqual([
-      "checkpoint", "--workspace", "/ws", "--snapshot", "v1",
+      "checkpoint", "--json", "--workspace", "/ws", "--snapshot", "v1",
       "--message", "hello", "--metadata", '{"k":1}',
     ]);
 
@@ -134,9 +135,10 @@ describe("CommandExecutor — leading-dash option value binding", () => {
     async (token) => {
       const exec = new CommandExecutor();
 
+      execMock.mockResolvedValueOnce({ stdout: "ws-ckpt 0.8.0", stderr: "" });
       await exec.checkpoint("-ws", token, { message: token, metadata: token });
       expect(execMock.mock.calls.at(-1)![1]).toEqual([
-        "checkpoint", "--workspace=-ws", `--snapshot=${token}`, `--message=${token}`, `--metadata=${token}`,
+        "checkpoint", "--json", "--workspace=-ws", `--snapshot=${token}`, `--message=${token}`, `--metadata=${token}`,
       ]);
 
       await exec.rollback("-ws", token);

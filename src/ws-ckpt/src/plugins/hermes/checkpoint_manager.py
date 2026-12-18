@@ -224,11 +224,21 @@ class CheckpointManager:
         change the configured default while a daemon call is in progress.
 
         Equivalent to:
-            ws-ckpt checkpoint --workspace <ws> --snapshot <id> [--message <msg>] [--metadata <json>]
+            ws-ckpt checkpoint --json --workspace <ws> --snapshot <id> [--message <msg>] [--metadata <json>]
         """
         target = workspace if workspace is not None else self._config.workspace
+        # Do not try a second, text-mode checkpoint after a lost reply.
+        version = self._run(["--version"])
+        if version.exit_code:
+            return CheckpointResult(success=False, message=map_error_to_message(version.stderr))
+        release = re.fullmatch(r"ws-ckpt ([0-9]+)\.([0-9]+)\.[0-9]+(?:\+[\w.-]+)?", version.stdout.strip())
+        if not release or (int(release[1]), int(release[2])) < (0, 8):
+            return CheckpointResult(
+                success=False,
+                message="Upgrade ws-ckpt to 0.8.0 or later to create checkpoints.",
+            )
         args = [
-            "checkpoint",
+            "checkpoint", "--json",
             "--workspace", target,
             "--snapshot", snapshot_id,
         ]
@@ -246,27 +256,48 @@ class CheckpointManager:
 
         output = self._run(args)
 
-        if output.exit_code != 0:
+        if output.exit_code and not output.stdout.strip():
             return CheckpointResult(
                 success=False,
                 message=map_error_to_message(output.stderr, {"id": snapshot_id}),
             )
 
-        # CheckpointSkipped is a successful CLI response reported on stderr.
-        combined_output = f"{output.stdout}\n{output.stderr}"
-        if "Empty workspace, no snapshot created." in combined_output:
+        # unknown and known_no_effect both exit nonzero. The former may
+        # already have created a snapshot, so never suggest a blind retry.
+        uncertain = CheckpointResult(
+            success=False,
+            message="Checkpoint outcome unknown. The snapshot may exist. "
+                    "Check the workspace snapshot list before retrying.",
+        )
+        try:
+            result = json.loads(output.stdout)
+        except (ValueError, RecursionError):
+            return uncertain
+        if not isinstance(result, dict) or result.get("schema") != "ws-ckpt.checkpoint.v1":
+            return uncertain
+
+        status = result.get("status")
+        created = result.get("created")
+        if output.exit_code:
+            if status != "known_no_effect" or created is not False:
+                return uncertain
+            error = result.get("message")
+            if not isinstance(error, str) or not error:
+                error = output.stderr
             return CheckpointResult(
-                success=True,
-                skipped=True,
-                reason="Empty workspace, no snapshot created.",
-                message="Empty workspace, no snapshot created.",
+                success=False, message=map_error_to_message(error, {"id": snapshot_id}),
             )
 
-        return CheckpointResult(
-            success=True,
-            message=f"Checkpoint created: {snapshot_id}",
-            snapshot=snapshot_id,
-        )
+        reason = result.get("reason")
+        if status == "skipped" and created is False and isinstance(reason, str) and reason.strip():
+            return CheckpointResult(success=True, skipped=True, reason=reason, message=reason)
+        if status == "succeeded" and created is True and result.get("snapshot_id") == snapshot_id:
+            return CheckpointResult(
+                success=True,
+                message=f"Checkpoint created: {snapshot_id}",
+                snapshot=snapshot_id,
+            )
+        return uncertain
 
 
 # ---------------------------------------------------------------------------
