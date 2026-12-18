@@ -372,6 +372,8 @@ class OpenClawExternalAgent(BaseAgent):
     _MAX_EXEC_STDERR_CHARS: int = 1000
     _MAX_CMD_OUTPUT_CHARS: int = 2000
     _MAX_ERROR_OUTPUT_CHARS: int = 500
+    # One Linux argv string on 4 KiB pages, excluding the terminating NUL.
+    _MAX_FOLLOWUP_BYTES: int = 128 * 1024 - 1
     _DEBUG_OUTPUT_CHARS: int = 500
     _DEBUG_TEXT_CHARS: int = 300
 
@@ -780,7 +782,6 @@ class OpenClawExternalAgent(BaseAgent):
                 )
 
             if commands:
-                cmd_outputs: list[str] = []
                 for i, cmd_str in enumerate(commands):
                     self.logger.info(
                         "%s: exec[%d] %s", _LOG_PREFIX, i, cmd_str[:200],
@@ -800,15 +801,9 @@ class OpenClawExternalAgent(BaseAgent):
                         "stdout": result_stdout[:self._MAX_EXEC_STDOUT_CHARS],
                         "stderr": result_stderr[:self._MAX_EXEC_STDERR_CHARS],
                     })
-                    cmd_outputs.append(
-                        f"Command: {cmd_str}\n"
-                        f"Exit code: {result_code}\n"
-                        f"Output:\n{result_stdout[:self._MAX_CMD_OUTPUT_CHARS]}\n"
-                        f"Errors:\n{result_stderr[:self._MAX_ERROR_OUTPUT_CHARS]}"
-                    )
 
                 current_instruction = self._build_followup_instruction(
-                    cmd_outputs, instruction,
+                    all_executions[-len(commands):]
                 )
                 continue
 
@@ -979,13 +974,70 @@ class OpenClawExternalAgent(BaseAgent):
         return "".join(parts)
 
     def _build_followup_instruction(
-        self, cmd_outputs: list[str], original_task: str,
+        self, results: list[dict[str, Any]],
     ) -> str:
-        return (
-            f"Results of your commands:\n\n{chr(10).join(cmd_outputs)}\n\n"
-            "Continue with more bash commands in ```bash``` code blocks, "
+        prefix = "Results of your commands:\n\n"
+        suffix = (
+            "\n\nContinue with more bash commands in ```bash``` code blocks, "
             "or say TASK_COMPLETE if done."
         )
+        # Per-command character limits cannot bound the single --message
+        # argument. Keep the next-step instructions outside the output budget.
+        budget = self._MAX_FOLLOWUP_BYTES - len((prefix + suffix).encode())
+        template = "Command: {}\nExit code: {}\nOutput:\n{}\nErrors:\n{}"
+        rows = [
+            (
+                r["command"].encode(),
+                r["returncode"],
+                r["stdout"][:self._MAX_CMD_OUTPUT_CHARS].encode(),
+                r["stderr"][:self._MAX_ERROR_OUTPUT_CHARS].encode(),
+            )
+            for r in results
+        ]
+
+        # Reserve labels, exit codes and row separators. Short fields give
+        # their unused space back to longer ones, including large commands.
+        available = budget + 1
+        sizes = []
+        for command, code, out, err in rows:
+            available -= len(template.format("", code, "", "")) + 1
+            sizes.extend((len(command), len(out), len(err)))
+        limit = budget
+        if sum(sizes) > available:
+            for i, size in enumerate(sorted(sizes)):
+                limit = available // (len(sizes) - i)
+                if size > limit:
+                    break
+                available -= size
+
+        marker = "\n[truncated]\n"
+
+        def clipped(data: bytes, limit: int) -> str:
+            if len(data) <= limit:
+                return data.decode()
+            # Keep both ends, dropping only incomplete UTF-8 at each cut.
+            space = limit - len(marker)
+            head = space // 2
+            return (
+                data[:head].decode(errors="ignore")
+                + marker
+                + data[-(space - head):].decode(errors="ignore")
+            )
+
+        # If even the labels and truncation markers cannot fit, shorten the
+        # batch as a whole. Leave room for a full UTF-8 character at each end.
+        whole_batch = limit < len(marker) + 8
+        if whole_batch:
+            limit = budget
+        body = "\n".join(
+            template.format(
+                clipped(cmd, limit), code, clipped(out, limit), clipped(err, limit)
+            )
+            for cmd, code, out, err in rows
+        )
+        if whole_batch:
+            body = clipped(body.encode(), budget)
+        return prefix + body + suffix
 
     # ==================================================================
     # Skill hint loading (per-task hints for the agent)

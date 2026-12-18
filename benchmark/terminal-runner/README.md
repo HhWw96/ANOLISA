@@ -187,6 +187,11 @@ harbor run \
 5. Feeds the results back to OpenClaw for the next iteration
 6. Stops when OpenClaw outputs `TASK_COMPLETE` or `OPENCLAW_MAX_ITERATIONS` is hit
 
+The runner sends command results as one `--message` argument. If the follow-up
+exceeds 131,071 UTF-8 bytes, it marks shortened results with `[truncated]` and
+keeps the start and end of each result, or of the whole batch for very large
+command counts. This leaves the execution records in `harbor_executions` unchanged.
+
 Output collection continues after the direct OpenClaw process exits until both
 stdout and stderr reach EOF, subject to the same timeout and stdout-size guards.
 This also bounds waiting when a descendant keeps a pipe open. Trailing output is

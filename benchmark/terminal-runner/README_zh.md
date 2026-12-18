@@ -177,6 +177,10 @@ harbor run \
 5. 将结果反馈给 OpenClaw 进入下一轮迭代
 6. 当 OpenClaw 输出 `TASK_COMPLETE` 或达到 `OPENCLAW_MAX_ITERATIONS` 时停止
 
+运行器通过一个 `--message` 参数发送命令结果。如果下一轮消息超过 131,071 个 UTF-8 字节，
+运行器会保留每条结果的首尾，用 `[truncated]` 标记省略部分。命令数量过多时，运行器改为
+保留整批结果的首尾。`harbor_executions` 中的执行记录不受影响。
+
 OpenClaw 直接子进程退出后，runner 会继续收集输出，直到 stdout 和 stderr 均到达 EOF，并始终检查原有超时和 stdout 大小守卫。因此，后代进程保持管道打开时，等待仍受限制；限制允许范围内的尾部输出会被保留。总超时守卫为 `max(OPENCLAW_TIMEOUT, 600)` 秒；无输出守卫仅在从未收到 stdout 时生效。
 
 守卫触发时，runner 停止收集输出、关闭自身的管道读端，并在直接子进程仍运行时终止它；它不会终止整个后代进程组。守卫会记录到 runner 日志中；直接子进程若已经退出，即使剩余输出被截断，也保留其原有退出码。
