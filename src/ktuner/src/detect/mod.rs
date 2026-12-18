@@ -1491,7 +1491,7 @@ fn read_network_info_from(net_dir: &Path) -> Result<Vec<NetInfo>> {
     // bridge whose only port is one — shows the same fixed rate, so the skip
     // below is transitive (see the propagation after the loop).
     let mut plumbing: Vec<String> = Vec::new();
-    let mut kept: Vec<(String, u64, Vec<String>)> = Vec::new();
+    let mut kept = Vec::new();
 
     if let Ok(entries) = fs::read_dir(net_dir) {
         let entries: Vec<fs::DirEntry> = entries.filter_map(|e| e.ok()).collect();
@@ -1560,7 +1560,9 @@ fn read_network_info_from(net_dir: &Path) -> Result<Vec<NetInfo>> {
                 continue;
             }
 
-            kept.push((name, speed_mbps, lower_link_names(&entry.path())));
+            let lowers = lower_link_names(&entry.path());
+            let is_bond = !lowers.is_empty() && entry.path().join("bonding").is_dir();
+            kept.push((NetInfo { name, speed_mbps }, lowers, is_bond));
         }
 
         // The skip is transitive because the rate is. A VLAN and a bridge do
@@ -1584,29 +1586,41 @@ fn read_network_info_from(net_dir: &Path) -> Result<Vec<NetInfo>> {
         // in the list with its own rate. A genuinely faster bridge (25/40 G)
         // does not equal the veth default and keeps its reading.
         loop {
-            let mut survivors: Vec<(String, u64, Vec<String>)> = Vec::new();
-            let mut dropped = false;
-            for (name, speed_mbps, lowers) in kept {
-                let plumbing_reading = lowers.iter().any(|lower| plumbing.contains(lower));
-                if !lowers.is_empty()
-                    && (lowers.iter().all(|lower| plumbing.contains(lower))
-                        || (speed_mbps == VETH_SPEED_MBPS && plumbing_reading))
+            let mut dropped = Vec::new();
+            for (net, lowers, is_bond) in &kept {
+                if !lowers.iter().any(|lower| plumbing.contains(lower)) {
+                    continue;
+                }
+                // bond_ethtool_get_link_ksettings can SUM transmitting ports
+                // (Linux v6.6 drivers/net/bonding/bond_main.c:5337-5357).
+                // A 1 GbE port plus a veth can therefore report 11000. A
+                // standby veth need not contribute at all. Check whether the
+                // remaining ports could supply the reported aggregate.
+                let exceeds_ports = || {
+                    let limit = lowers
+                        .iter()
+                        .filter(|lower| !plumbing.contains(lower))
+                        .try_fold(0_u64, |sum, lower| {
+                            let (port, ..) = kept.iter().find(|(p, ..)| p.name == *lower)?;
+                            // A missing or unreadable rate cannot bound the sum.
+                            (port.speed_mbps > 0).then(|| sum.saturating_add(port.speed_mbps))
+                        });
+                    limit.is_some_and(|max| net.speed_mbps > max)
+                };
+                if lowers.iter().all(|lower| plumbing.contains(lower))
+                    || net.speed_mbps == VETH_SPEED_MBPS
+                    || (*is_bond && net.speed_mbps > VETH_SPEED_MBPS && exceeds_ports())
                 {
-                    plumbing.push(name);
-                    dropped = true;
-                } else {
-                    survivors.push((name, speed_mbps, lowers));
+                    dropped.push(net.name.clone());
                 }
             }
-            kept = survivors;
-            if !dropped {
+            if dropped.is_empty() {
                 break;
             }
+            kept.retain(|(net, ..)| !dropped.contains(&net.name));
+            plumbing.extend(dropped);
         }
-        nets.extend(
-            kept.into_iter()
-                .map(|(name, speed_mbps, _)| NetInfo { name, speed_mbps }),
-        );
+        nets.extend(kept.into_iter().map(|(net, ..)| net));
     }
 
     Ok(nets)
@@ -4438,6 +4452,52 @@ mod tests {
         );
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn mixed_bond_rejects_a_virtual_rate_but_keeps_a_real_aggregate() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!("ktuner_mixed_bond_{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let link = |name: &str, speed: u64| {
+            let path = dir.join(name);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("speed"), speed.to_string()).unwrap();
+            path
+        };
+        let eth0 = link("eth0", 1000);
+        let veth = link("veth0", 10000);
+        let bond = link("uplink", 11000);
+        fs::create_dir(bond.join("bonding")).unwrap();
+        symlink(&eth0, bond.join("lower_eth0")).unwrap();
+        symlink(&veth, bond.join("lower_veth0")).unwrap();
+        let vlan = link("uplink.42", 11000);
+        symlink(&bond, vlan.join("lower_uplink")).unwrap();
+
+        let mut info = info_with_processes(&[]);
+        info.network = read_network_info_from(&dir).unwrap();
+        assert_eq!(info.max_net_speed(), 1000);
+        assert_eq!(info.network.len(), 1);
+        assert_eq!(info.network[0].name, "eth0");
+
+        // A standby virtual port need not contribute to the reading. Keep
+        // the sum of both real members, even when it exceeds either one.
+        let eth1 = link("eth1", 25000);
+        symlink(&eth1, bond.join("lower_eth1")).unwrap();
+        for path in [&bond, &vlan] {
+            fs::write(path.join("speed"), "26000").unwrap();
+        }
+        info.network = read_network_info_from(&dir).unwrap();
+        assert_eq!(info.max_net_speed(), 26000);
+        assert_eq!(info.network.len(), 4);
+
+        // An unreadable member speed leaves the upper bound unknown.
+        fs::remove_file(eth1.join("speed")).unwrap();
+        info.network = read_network_info_from(&dir).unwrap();
+        assert_eq!(info.max_net_speed(), 26000);
+        assert_eq!(info.network.len(), 4);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
