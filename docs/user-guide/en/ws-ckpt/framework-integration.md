@@ -104,6 +104,9 @@ While workspace setup is in progress or has failed, `ws-ckpt-list`,
 `ws-ckpt-diff`, and `ws-ckpt-status` also report that the configured default
 workspace is not ready. If plugin registration or environment checks fail,
 these tools report that the plugin is unavailable.
+If the default workspace changes while one of these tools is running,
+the plugin discards the reply and asks you to retry. Wait for setup to
+finish and check the selected workspace before repeating the request.
 
 After fixing the reported problem, ask the Agent from a session outside the
 target directory to set the default workspace to the same path or ID again.

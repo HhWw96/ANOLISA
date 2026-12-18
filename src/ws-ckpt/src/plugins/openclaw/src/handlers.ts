@@ -210,6 +210,21 @@ async function runRollbackViaExecutor(
   }
 }
 
+// A read can outlive setup or registration. Comparing paths alone misses A -> B -> A.
+function trackWorkspaceRead() {
+  const manager = pluginState.manager!;
+  const generation = manager.bindingGeneration;
+  const isCurrent = () =>
+    manager === pluginState.manager &&
+    generation === manager.bindingGeneration &&
+    !defaultWorkspaceError();
+  return { manager, isCurrent };
+}
+
+function staleRead() {
+  return { text: "Workspace changed during the read. Retry with the intended workspace.", isError: true };
+}
+
 export async function handleListCheckpoints(): Promise<{
   text: string;
   isError: boolean;
@@ -218,11 +233,12 @@ export async function handleListCheckpoints(): Promise<{
   if (workspaceError) {
     return { text: workspaceError, isError: true };
   }
+  const { manager, isCurrent } = trackWorkspaceRead();
   try {
-    const manager = pluginState.manager!;
     const store = manager.getStore();
     const deletions = store.deletionCount;
     const checkpoints = await manager.listCheckpoints();
+    if (!isCurrent()) return staleRead();
     if (deletions !== store.deletionCount) {
       return { text: "Checkpoint deleted while listing. Retry to get the current list.", isError: true };
     }
@@ -263,6 +279,7 @@ export async function handleListCheckpoints(): Promise<{
     for (const row of rows) lines.push(fmt(row));
     return { text: lines.join("\n"), isError: false };
   } catch (error) {
+    if (!isCurrent()) return staleRead();
     const message = error instanceof Error ? error.message : String(error);
     return { text: `List checkpoints error: ${message}`, isError: true };
   }
@@ -354,7 +371,9 @@ export async function handleDiff(
   if (workspaceError) {
     return { text: workspaceError, isError: true };
   }
-  const result = await pluginState.manager.execDiffRaw(fromArg, toArg);
+  const { manager, isCurrent } = trackWorkspaceRead();
+  const result = await manager.execDiffRaw(fromArg, toArg);
+  if (!isCurrent()) return staleRead();
   return { text: result.text, isError: !result.success };
 }
 
@@ -363,7 +382,9 @@ export async function handleStatus(): Promise<{ text: string; isError: boolean }
   if (workspaceError) {
     return { text: workspaceError, isError: true };
   }
-  const result = await pluginState.manager!.getStatus();
+  const { manager, isCurrent } = trackWorkspaceRead();
+  const result = await manager.getStatus();
+  if (!isCurrent()) return staleRead();
   const statusText = result.success
     ? `${result.message}\n(This is the complete daemon status report.)`
     : result.message;
