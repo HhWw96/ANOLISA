@@ -419,6 +419,12 @@ SHA-256 of the current normalized predictions. If the file has changed,
 published `predictions.normalized.json`. Use a fresh `--output` directory to
 continue while you inspect the old snapshot.
 
+Reuse `--run-id` to resume a partially completed evaluation. For each requested
+instance that already has a report for that model and run, the saved
+`patch.diff` must match the requested patch byte for byte. If the patch differs
+or cannot be verified, evaluation stops before publishing the new predictions.
+Choose a new `--run-id` to evaluate the changed patches separately.
+
 Default evaluation:
 
 ```bash

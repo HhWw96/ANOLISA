@@ -398,6 +398,10 @@ OpenClaw profile、session 和 sandbox agent。
 `evaluate` 会在评分前停止，保留原快照和上次发布的 `predictions.normalized.json`。
 可以用 `--output` 指向新目录继续评测，再核查旧快照。
 
+复用 `--run-id` 可以继续未完成的评测。如果本次选中的实例在同一运行编号和模型下已有报告，
+已保存的 `patch.diff` 必须与本次提交的补丁逐字节一致。若补丁不同或无法核验，
+评测会在发布新预测前停止。可以换用新的 `--run-id` 单独评测修改后的补丁。
+
 默认评估：
 
 ```bash

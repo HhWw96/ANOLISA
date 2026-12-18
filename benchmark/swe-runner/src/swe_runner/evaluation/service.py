@@ -126,6 +126,37 @@ def _load_normalized_predictions(preds_path: Path) -> dict[str, dict]:
     return normalized
 
 
+def _check_completed_patches(output_dir: Path, run_id: str, predictions: dict[str, dict[str, Any]]) -> None:
+    """Only resume a completed instance if its recorded patch still matches."""
+    from swebench.harness.constants import LOG_REPORT, RUN_EVALUATION_LOG_DIR
+
+    # The harness skips a task based on the report path alone, even when
+    # the new prediction snapshot contains a different patch.
+    run_dir = output_dir / RUN_EVALUATION_LOG_DIR / run_id
+    if not run_dir.exists():
+        return
+    for instance_id, prediction in predictions.items():
+        model = prediction.get("model_name_or_path")
+        if not isinstance(model, str):
+            continue
+        log = run_dir / model.replace("/", "__") / instance_id
+        message = f"Cannot verify completed patch for {instance_id} in run {run_id}. Use a new --run-id."
+        try:
+            (log / LOG_REPORT).stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise PredictionInputError(message) from exc
+
+        saved = log / "patch.diff"
+        try:
+            # Text mode would silently equate CRLF and LF patches.
+            if not saved.is_file() or saved.read_bytes() != prediction["model_patch"].encode("utf-8"):
+                raise PredictionInputError(message)
+        except (OSError, UnicodeError) as exc:
+            raise PredictionInputError(message) from exc
+
+
 def _verified_snapshot_exists(snapshot: Path, digest: str) -> bool:
     """Keep a conflicting snapshot for inspection instead of grading or replacing it."""
     message = f"Cannot verify prediction snapshot {snapshot}. Use a fresh --output directory."
@@ -260,10 +291,11 @@ def run_evaluation(
 
     from swebench import run_evaluation as swebench_run_evaluation
 
+    output_dir = output_dir.resolve()
+    _check_completed_patches(output_dir, run_id, predictions)
     _install_swebench_rootless_copy_patch()
     _ensure_docker_host_for_rootless_context()
 
-    output_dir = output_dir.resolve()
     # Use the validated in-memory data once; the content-addressed snapshot
     # keeps concurrent evaluations from changing the harness input.
     normalized_path = _save_normalized_predictions(output_dir, predictions)

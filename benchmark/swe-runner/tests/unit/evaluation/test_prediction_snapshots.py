@@ -79,6 +79,58 @@ def test_overlapping_evaluations_read_their_own_predictions(tmp_path: Path) -> N
     assert json.loads(latest.read_text(encoding="utf-8")) == {"example-1": prediction("second")}
 
 
+@pytest.mark.parametrize("saved", ["different", "crlf", "missing", "directory"])
+def test_evaluate_rejects_unverified_completed_patch(tmp_path: Path, saved: str) -> None:
+    record = dict(prediction("new"), model_name_or_path="org/model")
+    source = tmp_path / "preds.json"
+    source.write_text(json.dumps([record]), encoding="utf-8")
+    output = tmp_path / "evaluate"
+    log = output / "logs/run_evaluation/resume/org__model/example-1"
+    log.mkdir(parents=True)
+    report = log / "report.json"
+    report.write_text('{"example-1": {"resolved": true}}', encoding="utf-8")
+    patch_file = log / "patch.diff"
+    if saved == "different":
+        patch_file.write_bytes(prediction("old")["model_patch"].encode())
+    elif saved == "crlf":
+        patch_file.write_bytes(record["model_patch"].replace("\n", "\r\n").encode())
+    elif saved == "directory":
+        patch_file.mkdir()
+    latest = output / "predictions.normalized.json"
+    latest.write_text("{}", encoding="utf-8")
+
+    with patch("swebench.run_evaluation") as backend:
+        result = CliRunner().invoke(app, ["evaluate", "-p", str(source), "-o", str(tmp_path), "--run-id", "resume"])
+
+    backend.assert_not_called()
+    assert result.exit_code == 1
+    assert "example-1" in result.output and "--run-id" in result.output
+    assert report.read_bytes() == b'{"example-1": {"resolved": true}}'
+    assert latest.read_bytes() == b"{}"
+    assert not (output / "prediction-inputs").exists()
+
+
+def test_evaluate_resumes_matching_completed_patch_and_unfinished_work(tmp_path: Path) -> None:
+    done = prediction("same")
+    pending = dict(prediction("new"), instance_id="example-2")
+    source = tmp_path / "preds.json"
+    source.write_text(json.dumps([done, pending]), encoding="utf-8")
+    model = tmp_path / "evaluate/logs/run_evaluation/resume/model"
+    for instance in ("example-1", "example-2"):
+        (model / instance).mkdir(parents=True)
+    (model / "example-1/report.json").write_text('{"example-1": {"resolved": false}}', encoding="utf-8")
+    (model / "example-1/patch.diff").write_bytes(done["model_patch"].encode())
+    (model / "example-2/patch.diff").write_bytes(prediction("old")["model_patch"].encode())
+
+    with patch("swebench.run_evaluation") as backend:
+        result = CliRunner().invoke(app, ["evaluate", "-p", str(source), "-o", str(tmp_path), "--run-id", "resume"])
+
+    assert result.exit_code == 0, result.exception
+    backend.assert_called_once()
+    assert backend.call_args.kwargs["run_id"] == "resume"
+    assert backend.call_args.kwargs["instance_ids"] == ["example-1", "example-2"]
+
+
 def test_rerunning_one_evaluation_id_retains_each_normalized_input(tmp_path: Path) -> None:
     for label in ("first", "second"):
         evaluate(tmp_path, label, "same-run-id")
