@@ -1694,9 +1694,10 @@ fn eval_default_qdisc_at(
     if !info.param_exists(cc_path) || !info.param_exists(qdisc_path) {
         return 1;
     }
-    if !bbr_will_be_in_force(info, cc_path, avail_path, module_tree) {
+    let current = read_sysctl_string(cc_path);
+    let Some(confidence) = bbr_plan_confidence(info, &current, avail_path, module_tree) else {
         return 1;
-    }
+    };
     // read_sysctl_string answers "" for a file it cannot read, and no qdisc
     // is named "": an empty read is no evidence of the discipline in force.
     let qdisc = read_sysctl_string(qdisc_path);
@@ -1724,7 +1725,7 @@ fn eval_default_qdisc_at(
         current_value: qdisc,
         recommended_value: target.to_string(),
         reason: reason.to_string(),
-        confidence: Confidence::High,
+        confidence,
         category: Category::Performance,
         writable: true,
     });
@@ -1948,17 +1949,17 @@ fn eval_tcp_congestion_control_at(
     // force, so it neither reports a `current_value` the host does not have
     // nor asks for a write it may not need.
     let current = read_sysctl_string(path);
-    if current.is_empty() {
+    if current == "bbr" {
         return 1;
     }
-    if current != "bbr" && bbr_will_be_in_force(info, path, avail_path, module_tree) {
+    if let Some(confidence) = bbr_plan_confidence(info, &current, avail_path, module_tree) {
         recs.push(Recommendation {
             param: "net.ipv4.tcp_congestion_control".to_string(),
             current_value: current,
             recommended_value: "bbr".to_string(),
             reason: "BBR 拥塞控制在云网络环境下比 cubic 表现更好，尤其是高延迟和有丢包的链路"
                 .to_string(),
-            confidence: Confidence::Medium,
+            confidence,
             category: Category::Performance,
             writable: true,
         });
@@ -1982,18 +1983,29 @@ fn bbr_will_be_in_force(
     module_tree: Option<&std::path::Path>,
 ) -> bool {
     let current = read_sysctl_string(cc_path);
+    bbr_plan_confidence(info, &current, avail_path, module_tree).is_some()
+}
+
+/// A queue change that depends on switching to BBR must share the switch's
+/// confidence. Otherwise conservative tuning keeps the queue change alone.
+fn bbr_plan_confidence(
+    info: &SystemInfo,
+    current: &str,
+    avail_path: &str,
+    module_tree: Option<&std::path::Path>,
+) -> Option<Confidence> {
     if current == "bbr" {
-        return true;
+        return Some(Confidence::High);
     }
     // The congestion-control rule writes nothing over a value it could not
     // read, so such a plan does not switch BBR on.
     if current.is_empty() || !info.param_exists(avail_path) {
-        return false;
+        return None;
     }
     let available = read_sysctl_string(avail_path);
     let bbr_loadable =
         module_tree.is_some_and(|tree| module_in_tree(tree, "kernel/net/ipv4", "tcp_bbr"));
-    congestion_algo_available(&available, "bbr") || bbr_loadable
+    (congestion_algo_available(&available, "bbr") || bbr_loadable).then_some(Confidence::Medium)
 }
 
 fn eval_nf_conntrack_max(info: &SystemInfo, recs: &mut Vec<Recommendation>) -> usize {
@@ -14010,9 +14022,25 @@ mod tests {
             .expect("the plan switches to BBR, so it needs the qdisc BBR paces on");
         assert_eq!(qdisc_rec.recommended_value, "fq");
         assert_eq!(qdisc_rec.current_value, "pfifo_fast");
+        // With cubic still active, a conservative plan must keep neither
+        // half of the switch. A registered BBR has the same dependency as
+        // a module that would load on demand.
+        assert_eq!(recs.len(), 2);
+        assert!(recs.iter().all(|r| r.confidence == Confidence::Medium));
+        std::fs::write(&available, "reno cubic bbr\n").unwrap();
+        std::fs::remove_file(tree.join("kernel/net/ipv4/tcp_bbr.ko")).unwrap();
+        let registered = plan("cubic");
+        assert_eq!(registered.len(), 2);
+        assert!(registered
+            .iter()
+            .all(|r| r.confidence == Confidence::Medium));
 
         // An already-BBR host keeps the advice.
-        assert_eq!(plan("bbr").len(), 1);
+        std::fs::write(&available, "reno cubic\n").unwrap();
+        let active = plan("bbr");
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].param, "net.core.default_qdisc");
+        assert_eq!(active[0].confidence, Confidence::High);
 
         // A host BBR cannot be selected on gets neither entry.
         let bare = dir.join("bare_modules");
