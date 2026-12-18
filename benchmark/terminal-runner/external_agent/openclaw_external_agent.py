@@ -316,6 +316,16 @@ def _dict_or_empty(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _turn_failure(reply: dict[str, Any] | None) -> str | None:
+    """Check the turn itself, since a warning payload can accompany a valid reply."""
+    meta = _dict_or_empty((reply or {}).get("meta"))
+    if meta.get("aborted") is True or meta.get("stopReason") == "aborted":
+        return "OpenClaw turn aborted"
+    if meta.get("stopReason") == "error" or _dict_or_empty(meta.get("error")):
+        return "OpenClaw reported a turn error"
+    return None
+
+
 def _token_count(value: object) -> int | None:
     """Accept whole JSON numbers, excluding booleans and negative counts."""
     if isinstance(value, float) and value.is_integer():
@@ -746,6 +756,12 @@ class OpenClawExternalAgent(BaseAgent):
                         _LOG_PREFIX,
                         oc_session_id[:12],
                     )
+
+            # The local CLI can serialize an unsuccessful turn and exit zero.
+            # Keep its transcript and diagnostics, but never route partial output.
+            if returncode == 0 and (failure := _turn_failure(parsed)):
+                returncode = 1
+                stderr_text = f"{stderr_text}\n{failure}" if stderr_text else failure
 
             if returncode != 0:
                 final_result = self._build_result(
