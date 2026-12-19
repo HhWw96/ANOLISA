@@ -167,6 +167,20 @@ the `network` inventory (`name`/`speed_mbps` per interface, where
 cgroup limits binding the process; `cpu_cores_host` and `memory_gb_host` are
 the host's own readings — equal unless a limit binds, and larger when one
 does.
+
+When a bond mixes physical ports and veth devices and reports more than
+10,000 Mbps, KTuner compares that rate with the sum of the physical port
+speeds. If all those speeds are known and the bond exceeds their sum,
+KTuner omits the bond. For example, a 1 GbE port and a veth can report
+11,000 Mbps together.
+The inventory keeps the 1 GbE port, so that bond and a VLAN over it do
+not trigger 10 GbE recommendations.
+
+At exactly 10,000 Mbps, KTuner can keep a real aggregate such as two
+5 GbE ports when every excluded member is down or on standby. If a
+virtual port could still transmit or its state is unknown, KTuner
+continues to filter the fixed 10,000 Mbps reading.
+
 `ktuner why <param>…` explains one or several parameters. A single parameter keeps
 its flat body: a recommendation with the fields `check` publishes for it (`skip_reason`
 when no write path would take it), or `{"param": …, "current": …, "status": "optimal"}`
