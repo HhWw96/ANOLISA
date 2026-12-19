@@ -144,7 +144,6 @@ def package(source: Path, output: Path, version: str, arch: str, epoch: int) -> 
                         tar.addfile(entry, io.BytesIO(data))
         staged.replace(archive)
     archive_hash = sha256(archive.read_bytes())
-    (output / f"{archive_name}.sha256").write_text(f"{archive_hash}  {archive_name}\n")
     identity = f"os-skills-{version}-linux-{arch}-tar"
     components = [
         {
@@ -180,11 +179,20 @@ def package(source: Path, output: Path, version: str, arch: str, epoch: int) -> 
         "dependencies": [{"ref": identity, "dependsOn": [c["bom-ref"] for c in components]}]
         + [{"ref": c["bom-ref"], "dependsOn": []} for c in components],
     }
-    sbom_path = output / f"{archive_name}.cdx.json"
-    sbom_path.write_text(json.dumps(sbom, sort_keys=True, separators=(",", ":")) + "\n")
-    (output / f"{sbom_path.name}.sha256").write_text(
-        f"{sha256(sbom_path.read_bytes())}  {sbom_path.name}\n"
-    )
+    # Replace sidecars like the archive. In-place writes also change snapshots
+    # that share the old files through hard links.
+    with tempfile.TemporaryDirectory(dir=output) as temporary:
+        stage = Path(temporary)
+        sbom_path = stage / f"{archive_name}.cdx.json"
+        archive_sum = stage / f"{archive_name}.sha256"
+        sbom_sum = stage / f"{sbom_path.name}.sha256"
+        archive_sum.write_text(f"{archive_hash}  {archive_name}\n")
+        sbom_path.write_text(
+            json.dumps(sbom, sort_keys=True, separators=(",", ":")) + "\n"
+        )
+        sbom_sum.write_text(f"{sha256(sbom_path.read_bytes())}  {sbom_path.name}\n")
+        for sidecar in (archive_sum, sbom_path, sbom_sum):
+            sidecar.replace(output / sidecar.name)
     return archive
 
 
