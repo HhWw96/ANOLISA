@@ -438,6 +438,11 @@ export class BtrfsManager {
     return this.workspacePath;
   }
 
+  /** Changes when the binding is retired, even if the same path is later rebound. */
+  public get bindingGeneration(): number {
+    return this.workspaceGeneration;
+  }
+
   /**
    * Return the internal snapshot store (for testing or advanced usage).
    */
