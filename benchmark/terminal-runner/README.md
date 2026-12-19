@@ -157,6 +157,18 @@ to zero. Totals sum input and output across accepted rounds, and input deltas
 compare consecutive accepted rounds. If none qualify, the runner omits
 `session_tokens`.
 
+Harbor's trial and job counters use `meta.agentMeta.usage` from each CLI
+turn, even when OpenClaw writes no session JSONL. The input count includes
+cache reads. Harbor also reports those reads separately as cached tokens.
+Cache writes do not count as reads. The runner leaves cost unset.
+
+If no turn supplies usable counters, the runner uses the session report
+instead. Its raw input and output totals keep their original meaning.
+`total_cache_read` sums the accepted rounds' `cacheRead` values (missing
+means zero). A malformed cache count leaves this field unknown and prevents
+the fallback. If only some turns report usage, Harbor's counters stay unset
+to avoid presenting a partial sum as the trial total.
+
 ### Installed mode (harbor built-in)
 
 In installed mode, harbor's built-in `openclaw` agent runs OpenClaw **inside** the

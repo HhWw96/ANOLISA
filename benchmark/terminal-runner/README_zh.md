@@ -152,6 +152,17 @@ OpenClaw 未返回 ID 时，运行器读取本次试验配置目录中最新的�
 总量为所有有效轮次的输入和输出之和，输入增量按相邻有效轮次计算。
 没有有效轮次时，试验元数据中不写入 `session_tokens`。
 
+Harbor 的试验和任务用量来自每轮 CLI 返回的 `meta.agentMeta.usage`，
+即使 OpenClaw 没有生成会话 JSONL 也可以统计。输入量包含缓存读取量，
+Harbor 也会单独显示其中的缓存读取量。缓存写入量不计入读取量。
+运行器不估算费用。
+
+如果所有轮次都没有可用的 CLI 计数，运行器改用会话报告。报告中原有的
+输入和输出总量含义不变。`total_cache_read` 累加有效轮次的 `cacheRead`，
+缺省按零计算。缓存计数格式错误时，该字段为未知，运行器不使用报告补计。
+如果只有部分轮次返回可用计数，Harbor 的用量字段保持为空，避免把部分用量
+当作整个试验的总量。
+
 ### Installed mode（harbor 内置）
 
 Installed 模式下，harbor 内置的 `openclaw` agent 在**容器内**运行 OpenClaw（通过 nvm + npm 自动安装）。内置 agent 仅支持固定的一组 provider（`openai`、`anthropic`、`nvidia`）；对于任何 OpenAI 兼容端点（如 DashScope），请使用 `openai` provider 配合 `OPENAI_BASE_URL` / `OPENAI_API_KEY`。Qwen 模型不支持 thinking 模式，需传 `--agent-kwarg thinking=off`。

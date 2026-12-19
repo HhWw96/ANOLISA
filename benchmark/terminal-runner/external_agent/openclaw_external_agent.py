@@ -325,7 +325,7 @@ def _token_count(value: object) -> int | None:
     return value
 
 
-def _session_usage(line: bytes) -> tuple[int, int] | None:
+def _session_usage(line: bytes) -> tuple[int, int, int | None] | None:
     """Validate a whole round before either running total can change."""
     try:
         event = json.loads(line.decode("utf-8-sig"))
@@ -342,7 +342,31 @@ def _session_usage(line: bytes) -> tuple[int, int] | None:
     out = _token_count(usage.get("output", 0))
     if inp is None or out is None:
         return None
-    return inp, out
+    # A bad cache counter must not change the existing raw session report.
+    return inp, out, _token_count(usage.get("cacheRead", 0))
+
+
+def _turn_tokens(reply: dict[str, Any] | None) -> tuple[int, int, int] | None:
+    """Read the whole invocation, not just its last model call."""
+    meta = _dict_or_empty((reply or {}).get("meta"))
+    agent = _dict_or_empty(meta.get("agentMeta"))
+    usage = _dict_or_empty(agent.get("usage"))
+    report = _dict_or_empty(usage.get("usageReport"))
+    if report.get("state", "available") != "available":
+        return None
+    inp = _token_count(usage.get("input", 0))
+    cached = _token_count(usage.get("cacheRead", 0))
+    out = _token_count(usage.get("output", 0))
+    if inp is None or cached is None or out is None:
+        return None
+    # Older CLIs omit zero counters, e.g. input on a fully cached prompt.
+    # Only infer zero when the remaining counters account for the total.
+    if "input" not in usage or "output" not in usage:
+        total = _token_count(usage.get("total"))
+        written = _token_count(usage.get("cacheWrite", 0))
+        if not total or written is None or inp + cached + written + out != total:
+            return None
+    return inp, cached, out
 
 
 class OpenClawExternalAgent(BaseAgent):
@@ -507,6 +531,7 @@ class OpenClawExternalAgent(BaseAgent):
 
         all_executions: list[dict[str, Any]] = []
         final_result: dict[str, Any] | None = None
+        measured = total_input = total_cached = total_output = 0
 
         # Two Harbor session IDs can normalize to the same profile name.
         # Reserve a fresh directory without deleting another trial's state.
@@ -734,6 +759,15 @@ class OpenClawExternalAgent(BaseAgent):
                 if is_api_hang and returncode == 0 and not stdout_text.strip():
                     returncode = -1
 
+            # Count the reply selected after any no-output retry exactly once.
+            counts = _turn_tokens(parsed)
+            if counts is not None:
+                inp, cached, out = counts
+                total_input += inp
+                total_cached += cached
+                total_output += out
+                measured += 1
+
             # Even an unsuccessful response can identify the trial transcript.
             if not oc_session_id and isinstance(parsed, dict):
                 meta = parsed.get("meta")
@@ -870,6 +904,13 @@ class OpenClawExternalAgent(BaseAgent):
         if session_token_report:
             final_result["session_tokens"] = session_token_report
 
+        if measured:
+            # A transcript can contain several model calls for a single turn.
+            # Its row count cannot tell us which missing turns it covers.
+            final_result["turn_tokens"] = (
+                (total_input, total_cached, total_output) if measured == iteration else None
+            )
+
         # Record profile directory for traceability.
         final_result["openclaw_profile_dir"] = profile_config_dir
 
@@ -904,6 +945,7 @@ class OpenClawExternalAgent(BaseAgent):
         rounds: list[dict[str, Any]] = []
         total_input = 0
         total_output = 0
+        total_cached: int | None = 0
         prev_input = 0
 
         try:
@@ -912,7 +954,11 @@ class OpenClawExternalAgent(BaseAgent):
                     counts = _session_usage(line)
                     if counts is None:
                         continue
-                    inp, out = counts
+                    inp, out, cached = counts
+                    if cached is None:
+                        total_cached = None
+                    elif total_cached is not None:
+                        total_cached += cached
                     delta = inp - prev_input
                     total_input += inp
                     total_output += out
@@ -942,6 +988,7 @@ class OpenClawExternalAgent(BaseAgent):
             "num_rounds": len(rounds),
             "total_input": total_input,
             "total_output": total_output,
+            "total_cache_read": total_cached,
             "total_tokens": total_input + total_output,
             "final_input": rounds[-1]["input"],
             "avg_input_delta": (
@@ -1715,6 +1762,21 @@ class OpenClawExternalAgent(BaseAgent):
         session_tokens = execution.get("session_tokens")
         if session_tokens:
             metadata["session_tokens"] = session_tokens
+
+        # Harbor sums AgentContext fields, not the diagnostic metadata. Prefer
+        # a complete set of CLI replies and never add the two sources together.
+        totals = execution.get("turn_tokens")
+        if "turn_tokens" not in execution and session_tokens:
+            cached = session_tokens.get("total_cache_read")
+            if cached is not None:
+                totals = (
+                    session_tokens["total_input"], cached, session_tokens["total_output"]
+                )
+        if totals is not None:
+            inp, cached, out = totals
+            self._safe_setattr(context, "n_input_tokens", inp + cached)
+            self._safe_setattr(context, "n_cache_tokens", cached)
+            self._safe_setattr(context, "n_output_tokens", out)
 
         parsed = execution.get("parsed_json")
         if isinstance(parsed, dict):
