@@ -158,6 +158,24 @@ def _load_json_dict(path: str) -> dict[str, Any]:
     return copy.deepcopy(data)
 
 
+def _set_trial_model(settings: dict[str, Any], name: str) -> None:
+    """Replace the primary model without dropping configured fallbacks."""
+    model = settings.get("model")
+    if isinstance(model, str):
+        settings["model"] = name
+    else:
+        settings["model"] = {**_dict_or_empty(model), "primary": name}
+
+
+def _legacy_agent_id(value: str) -> str:
+    """Match OpenClaw 2026.4.14's agent lookup for the profile fallback."""
+    value = value.strip().lower()
+    # Valid IDs keep trailing hyphens. Only sanitized IDs lose them.
+    if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", value):
+        return value
+    return re.sub(r"[^a-z0-9_-]+", "-", value).strip("-")[:64] or "main"
+
+
 def _write_private_json(path: str, payload: dict[str, Any]) -> None:
     """Atomically write UTF-8 JSON with owner-only (0o600) permissions."""
     parent = os.path.dirname(path) or "."
@@ -540,12 +558,7 @@ class OpenClawExternalAgent(BaseAgent):
         # Stale entries from a previous run (e.g. ``custom/...``) would
         # cause ``Model override ... is not allowed for agent "main"``.
         if self.model_name:
-            if isinstance(defaults.get("model"), str):
-                defaults["model"] = self.model_name
-            else:
-                model_cfg = _dict_or_empty(defaults.get("model"))
-                model_cfg["primary"] = self.model_name
-                defaults["model"] = model_cfg
+            _set_trial_model(defaults, self.model_name)
             allowed = _dict_or_empty(defaults.get("models"))
             defaults["models"] = allowed
             allowed[self.model_name] = allowed.get(self.model_name, {})
@@ -659,6 +672,7 @@ class OpenClawExternalAgent(BaseAgent):
         current_instruction = self._build_initial_instruction(instruction, container_id)
         iteration = 0
         oc_session_id: str | None = None
+        cli_model = self.model_name
 
         while not max_iterations or iteration < max_iterations:
             iteration += 1
@@ -671,8 +685,9 @@ class OpenClawExternalAgent(BaseAgent):
                 "--thinking", thinking,
             ]
             # Pass the model from harbor's -m flag to OpenClaw.
-            if self.model_name:
-                cmd.extend(["--model", self.model_name])
+            model_pos = len(cmd)
+            if cli_model:
+                cmd.extend(["--model", cli_model])
 
             # Resume existing session for context continuity.
             if oc_session_id:
@@ -692,6 +707,33 @@ class OpenClawExternalAgent(BaseAgent):
             returncode, stdout_text, stderr_text = await loop.run_in_executor(
                 None, partial(self._sync_run_openclaw, cmd, self._extra_env)
             )
+
+            # OpenClaw 2026.4.14 rejects --model before starting a turn.
+            # Retry only that parser error, never a provider or turn failure.
+            if (
+                iteration == 1 and cli_model and returncode == 1
+                and not stdout_text.strip()
+                and stderr_text.strip() == "error: unknown option '--model'"
+            ):
+                # A per-agent model takes precedence over the trial default.
+                agents = agents_config.get("list")
+                if isinstance(agents, list):
+                    selected = _legacy_agent_id(agent_id)
+                    for entry in agents:
+                        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+                            continue
+                        if _legacy_agent_id(entry["id"]) != selected:
+                            continue
+                        if "model" in entry:
+                            _set_trial_model(entry, cli_model)
+                            _write_private_json(profile_config_path, hybrid_config)
+                        break  # OpenClaw uses the first match even if it inherits defaults.
+                self.logger.info("%s: using trial profile without --model", _LOG_PREFIX)
+                cli_model = None
+                cmd = cmd[:model_pos] + cmd[model_pos + 2:]
+                returncode, stdout_text, stderr_text = await loop.run_in_executor(
+                    None, partial(self._sync_run_openclaw, cmd, self._extra_env)
+                )
 
             parsed = self._parse_openclaw_response(stdout_text, stderr_text)
             parsed_label = "dict" if isinstance(parsed, dict) else type(parsed).__name__
