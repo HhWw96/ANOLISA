@@ -145,6 +145,11 @@ name or an object with `primary` and `fallbacks` in the host's
 `agents.defaults.model`. For an object, the trial overrides `primary` and keeps
 the configured fallbacks.
 
+If the first call rejects `--model` as an unknown option (OpenClaw 2026.4.14),
+the runner retries that call once using the trial profile. It also updates
+the selected agent's model in that profile if it overrides the default.
+Later calls in the same trial omit the flag. The host profile stays unchanged.
+
 The external agent attributes per-round token usage to the session ID returned
 by OpenClaw. When that ID is known, the matching session JSONL must be present
 to include `session_tokens` in the trial metadata. If OpenClaw returns no ID,

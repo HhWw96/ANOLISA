@@ -143,6 +143,11 @@ External agent 将 `-m` 指定的模型写入本次试验的配置。宿主机�
 `agents.defaults.model` 可以是模型名称，也可以是带有 `primary` 和
 `fallbacks` 的对象。对于对象形式，试验会替换 `primary`，并保留原有的备用模型。
 
+如果首次调用时 OpenClaw 报告不认识 `--model` 选项（如 2026.4.14 版），
+运行器会改用本次试验的配置重试一次。若选中的智能体单独配置了模型，
+运行器也会更新试验配置中该智能体的模型。本次试验后续调用会省略此选项，
+宿主机配置保持不变。
+
 External agent 按 OpenClaw 返回的会话 ID 统计每轮 token 用量。已知 ID 时，
 只有对应的会话 JSONL 存在才会在试验元数据中写入 `session_tokens`。
 OpenClaw 未返回 ID 时，运行器读取本次试验配置目录中最新的会话 JSONL。
