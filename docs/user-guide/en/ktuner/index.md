@@ -151,6 +151,16 @@ exactly as `--category` has always done, so a selection that leaves nothing to
 report answers with an empty list and exit `0` (the diagnosis has no blocked
 state). The two flags are mutually exclusive, and a run carrying both is a
 command error (`2`, stderr JSON), decided before the system is read.
+
+If the plan recommends switching to BBR, the accompanying
+`net.core.default_qdisc` recommendation has the same medium confidence.
+Both `ktuner check --conservative` and `ktuner tune --conservative` leave
+out the two recommendations. If the congestion control setting is
+read-only, the report marks the proposed switch as unwritable and
+omits the dependent queue change. If BBR is already active, the queue
+recommendation retains high confidence even when the congestion
+control setting is read-only.
+
 The report's `counts` object counts the recommendations it carries:
 `performance` and `security` by kind, `high_confidence`, `writable`, and one
 count per category — `network`, `memory`, `io` and `cpu` — each the number of

@@ -343,6 +343,8 @@ pub fn evaluate_with_workload(info: &SystemInfo, workload: &WorkloadType) -> Res
         rec.writable = crate::detect::is_param_writable(&path);
     }
 
+    align_qdisc_with_bbr(&mut recs);
+
     recs.sort_by(|a, b| {
         let ca = match a.confidence {
             Confidence::High => 0u8,
@@ -359,6 +361,30 @@ pub fn evaluate_with_workload(info: &SystemInfo, workload: &WorkloadType) -> Res
         recommendations: recs,
         total_checked: checked,
     })
+}
+
+/// The qdisc rule recommends fq or fq_codel for BBR pacing. If this
+/// plan switches to BBR, the queue change depends on that switch. Resolve
+/// the pair after writability is known and before filtering by confidence.
+fn align_qdisc_with_bbr(recs: &mut Vec<Recommendation>) {
+    let Some(switch) = recs
+        .iter()
+        .find(|r| r.param == "net.ipv4.tcp_congestion_control" && r.recommended_value == "bbr")
+    else {
+        // When BBR is already active, keep the queue rule's own confidence.
+        return;
+    };
+    if !switch.writable {
+        recs.retain(|r| r.param != "net.core.default_qdisc");
+        return;
+    }
+    let confidence = switch.confidence.clone();
+    if let Some(queue) = recs
+        .iter_mut()
+        .find(|r| r.param == "net.core.default_qdisc")
+    {
+        queue.confidence = confidence;
+    }
 }
 
 /// Collapse recommendations that target the same param to a single entry,
@@ -13974,7 +14000,7 @@ mod tests {
         std::fs::write(tree.join("kernel/net/ipv4/tcp_bbr.ko"), b"").unwrap();
         std::fs::write(tree.join("kernel/net/sched/sch_fq.ko"), b"").unwrap();
 
-        let plan = |cc_value: &str| {
+        let plan = |cc_value: &str, cc_writable: bool| {
             std::fs::write(&cc, format!("{cc_value}\n")).unwrap();
             let mut recs = Vec::new();
             eval_tcp_congestion_control_at(
@@ -13992,12 +14018,18 @@ mod tests {
                 available.to_str().unwrap(),
                 Some(&tree),
             );
+            for rec in &mut recs {
+                if rec.param == "net.ipv4.tcp_congestion_control" {
+                    rec.writable = cc_writable;
+                }
+            }
+            align_qdisc_with_bbr(&mut recs);
             recs
         };
 
         // A cubic host: the plan switches BBR on and carries the qdisc BBR
         // paces on.
-        let recs = plan("cubic");
+        let recs = plan("cubic", true);
         assert_eq!(
             recs.iter()
                 .filter(|r| r.param == "net.ipv4.tcp_congestion_control")
@@ -14010,9 +14042,32 @@ mod tests {
             .expect("the plan switches to BBR, so it needs the qdisc BBR paces on");
         assert_eq!(qdisc_rec.recommended_value, "fq");
         assert_eq!(qdisc_rec.current_value, "pfifo_fast");
+        // With cubic still active, a conservative plan must keep neither
+        // half of the switch. A registered BBR has the same dependency as
+        // a module that would load on demand.
+        assert_eq!(recs.len(), 2);
+        assert!(recs.iter().all(|r| r.confidence == Confidence::Medium));
+        std::fs::write(&available, "reno cubic bbr\n").unwrap();
+        std::fs::remove_file(tree.join("kernel/net/ipv4/tcp_bbr.ko")).unwrap();
+        let registered = plan("cubic", true);
+        assert_eq!(registered.len(), 2);
+        assert!(registered
+            .iter()
+            .all(|r| r.confidence == Confidence::Medium));
 
-        // An already-BBR host keeps the advice.
-        assert_eq!(plan("bbr").len(), 1);
+        // A read-only switch stays visible to check, but cannot justify
+        // changing a writable qdisc on a host that will keep using cubic.
+        let blocked = plan("cubic", false);
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].param, "net.ipv4.tcp_congestion_control");
+        assert!(!blocked[0].writable);
+
+        // Active BBR needs no switch, even on a read-only mount.
+        std::fs::write(&available, "reno cubic\n").unwrap();
+        let active = plan("bbr", false);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].param, "net.core.default_qdisc");
+        assert_eq!(active[0].confidence, Confidence::High);
 
         // A host BBR cannot be selected on gets neither entry.
         let bare = dir.join("bare_modules");

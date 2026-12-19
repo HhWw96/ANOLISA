@@ -132,6 +132,12 @@ sudo ktuner rollback --list --category net   # 预览同一集合
 以来的做法一致，因此什么都没选中时输出空建议列表、退出 `0`（诊断没有 blocked
 状态）。两个参数互斥，同时给出是命令错误（`2`、stderr JSON），在读取系统信息
 之前就被拒绝。
+
+如果计划建议切换到 BBR，配套的 `net.core.default_qdisc` 建议也采用中等置信度。
+`ktuner check --conservative` 和 `ktuner tune --conservative` 都会过滤这两项建议。
+如果拥塞控制参数只读，报告会把切换建议标为不可写，并省略依赖这次切换的队列建议。
+如果 BBR 已经启用，即使拥塞控制参数只读，队列建议仍为高置信度，保守模式会保留这项建议。
+
 报告中的 `counts` 对象统计它携带的建议：按性质分为 `performance` 与
 `security`，另有 `high_confidence`、`writable`，以及每个分类各一个计数——
 `network`、`memory`、`io`、`cpu`——各自等于以同名分类运行 `check --category`
