@@ -135,6 +135,9 @@ def cached_diff(
             ("diff.srcPrefix", "a/"),
             ("diff.dstPrefix", "b/"),
             ("diff.renames", "false"),
+            # The patch filter needs mode 160000 to identify gitlinks.
+            # Log and inline submodule diffs can omit that mode entirely.
+            ("diff.submodule", "short"),
         ),
         check=True,
         preserve_newlines=True,

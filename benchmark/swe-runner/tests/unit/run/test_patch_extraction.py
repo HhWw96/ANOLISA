@@ -17,6 +17,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from swe_runner.run.workspace.git import get_git_revision
 from swe_runner.run.workspace.patches import extract_patch
 
@@ -265,6 +267,29 @@ class TestExtractPatch:
 
         assert (clean_checkout / "foo.py").read_text(encoding="utf-8") == "print('new')\n"
         assert (clean_checkout / "note.utf16").read_bytes() == original_bytes
+
+    @pytest.mark.parametrize("display", ["short", "log", "diff"])
+    @pytest.mark.parametrize("tracked", [False, True], ids=["new", "updated"])
+    def test_ignores_submodule_display(self, tmp_path: Path, display: str, tracked: bool) -> None:
+        base = _init_repo(tmp_path)
+        nested = tmp_path / "bundle"
+        _init_repo(nested)
+        if tracked:
+            _run_git(tmp_path, "add", "bundle")
+            _run_git(tmp_path, "commit", "-m", "track nested repository")
+            base = _run_git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+            (nested / "foo.py").write_text("unrelated = 2\n", encoding="utf-8")
+            _run_git(nested, "commit", "-am", "update nested file")
+
+        _run_git(tmp_path, "config", "diff.submodule", display)
+        assert extract_patch(tmp_path, base_revision=base) is None
+
+        (tmp_path / "foo.py").write_text("print('new')\n", encoding="utf-8")
+        result = extract_patch(tmp_path, base_revision=base)
+        assert result is not None
+        assert "+print('new')" in result
+        assert "bundle" not in result
+        assert _run_git(tmp_path, "config", "diff.submodule").stdout.strip() == display
 
     def test_extract_patch_keeps_prefixes_with_noprefix_config(self, tmp_path: Path) -> None:
         base_revision = _init_repo(tmp_path)
