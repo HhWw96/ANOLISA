@@ -187,6 +187,17 @@ harbor run \
 5. Feeds the results back to OpenClaw for the next iteration
 6. Stops when OpenClaw outputs `TASK_COMPLETE` or `OPENCLAW_MAX_ITERATIONS` is hit
 
+The runner sends command results as one `--message` argument of at most
+131,071 UTF-8 bytes. When OpenClaw echoes prompts in `meta.finalPromptText`,
+the runner also accounts for JSON escaping and reserves space based on the
+previous reply without the prompt. It uses `OPENCLAW_MAX_STDOUT_BYTES` or
+`OPENCLAW_MAX_STDERR_BYTES` according to where the CLI wrote that reply.
+A larger reply can still hit the limit.
+
+The runner marks omissions with `[truncated]` and keeps the start and end
+of shortened fields. If even the labels take too much space, it keeps both
+ends of the batch. The records in `harbor_executions` retain their usual limits.
+
 Output collection continues after the direct OpenClaw process exits until both
 stdout and stderr reach EOF, subject to the same timeout and stdout-size guards.
 This also bounds waiting when a descendant keeps a pipe open. Trailing output is
