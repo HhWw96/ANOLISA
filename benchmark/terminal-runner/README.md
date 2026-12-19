@@ -200,6 +200,13 @@ whole descendant process group. The guard is reported in the runner log; a direc
 process that already exited retains its exit code, even if remaining output was
 cut short.
 
+The trial fails if OpenClaw sets `meta.aborted` to true, returns a nonempty
+`meta.error` object or reports `error`, `aborted` or `length` in
+`meta.stopReason`. This applies even when the CLI exits with code 0.
+The runner keeps the response and earlier command results for diagnosis.
+It ignores commands and completion markers from the failed turn, including
+complete code blocks in a reply cut short by the output limit.
+
 ### Per-trial isolation
 
 Each trial uses a fresh `~/.openclaw-<profile>` directory. If the name derived from the Harbor session ID is already in use, the runner leaves that path untouched and allocates a unique profile. Check `openclaw_profile_dir` in the trial metadata to locate the files after a run.
