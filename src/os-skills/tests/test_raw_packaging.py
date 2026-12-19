@@ -16,7 +16,15 @@ PACKAGE = ROOT / "packaging/raw/package.py"
 
 
 class RawPackagingTests(unittest.TestCase):
-    def build(self, source: Path, output: Path, arch: str = "x86_64", version: str | None = None):
+    def build(
+        self,
+        source: Path,
+        output: Path,
+        arch: str = "x86_64",
+        version: str | None = None,
+        *,
+        epoch: int = 1234567890,
+    ):
         if version is None:
             version = tomllib.loads((source / "component.toml").read_text())["component"]["version"]
         return subprocess.run(
@@ -32,7 +40,7 @@ class RawPackagingTests(unittest.TestCase):
                 "--target-arch",
                 arch,
                 "--epoch",
-                "1234567890",
+                str(epoch),
             ],
             capture_output=True,
             text=True,
@@ -86,6 +94,33 @@ class RawPackagingTests(unittest.TestCase):
                 self.assertEqual(set(inventory), set(files))
                 self.assertEqual(sbom["metadata"]["component"]["hashes"][0]["content"], digest)
                 self.assertEqual(sbom["metadata"]["component"]["properties"][2]["value"], arch)
+
+    def test_rebuild_preserves_hard_linked_snapshot(self):
+        def contents(directory):
+            return {path.name: path.read_bytes() for path in directory.iterdir()}
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            current, saved, clean = root / "current", root / "saved", root / "clean"
+            first = self.build(ROOT, current)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            previous = contents(current)
+            self.assertEqual(len(previous), 4)
+            saved.mkdir()
+            for name in previous:
+                os.link(current / name, saved / name)
+
+            for directory in (current, clean):
+                result = self.build(ROOT, directory, epoch=1234567891)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            expected = contents(clean)
+            self.assertEqual(expected.keys(), previous.keys())
+            for name, data in previous.items():
+                with self.subTest(name=name):
+                    self.assertNotEqual(data, expected[name])
+                    self.assertEqual((current / name).read_bytes(), expected[name])
+                    self.assertEqual((saved / name).read_bytes(), data)
 
     def test_rejects_wrong_version_and_ignores_untracked_files(self):
         with tempfile.TemporaryDirectory() as temporary:
