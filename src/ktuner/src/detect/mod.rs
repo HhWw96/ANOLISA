@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -2631,26 +2632,27 @@ impl SystemInfo {
 }
 
 fn has_tcp_listen_sockets() -> bool {
-    [" /proc/net/tcp", "/proc/net/tcp6"]
+    ["/proc/net/tcp", "/proc/net/tcp6"]
         .iter()
-        .map(|p| p.trim())
-        .any(|path| {
-            fs::read_to_string(path)
-                .map(|content| has_listen_socket(&content))
-                .unwrap_or(false)
-        })
+        .filter_map(|path| fs::File::open(path).ok())
+        .any(|file| has_listen_socket(BufReader::new(file)))
 }
 
-/// Pure /proc/net/tcp (or tcp6) table parse: true when any row is in LISTEN
-/// (state "0A", 4th whitespace field). The header line is skipped; any other
-/// state (01 established, 06 time-wait, ...) is not a listener. This gates
-/// the somaxconn and syn-backlog rules, so a misparse either recommends a
-/// needless change or skips a needed one.
-fn has_listen_socket(content: &str) -> bool {
-    content
-        .lines()
-        .skip(1)
-        .any(|line| line.split_whitespace().nth(3) == Some("0A"))
+/// Skip the header and look for LISTEN (0A) in the fourth field.
+/// Reuse one line and stop at the first match, even on busy hosts.
+fn has_listen_socket(mut table: impl BufRead) -> bool {
+    let mut row = String::new();
+    if table.read_line(&mut row).is_err() {
+        return false;
+    }
+    loop {
+        row.clear();
+        match table.read_line(&mut row) {
+            Ok(0) | Err(_) => return false,
+            Ok(_) if row.split_whitespace().nth(3) == Some("0A") => return true,
+            Ok(_) => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3504,35 +3506,48 @@ mod tests {
     fn has_listen_socket_detects_only_listen_state() {
         let header = "  sl  local_address rem_address        st tx_queue\n";
         // LISTEN (0A) row -> true.
-        assert!(has_listen_socket(&format!(
-            "{header}   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000\n"
-        )));
+        assert!(has_listen_socket(
+            format!("{header}   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000\n").as_bytes()
+        ));
         // ESTABLISHED (01) and TIME_WAIT (06) rows are not listeners.
-        assert!(!has_listen_socket(&format!(
-            "{header}   0: 0100007F:1F90 0100007F:E1D8 01 00000000:00000000\n"
-        )));
-        assert!(!has_listen_socket(&format!(
-            "{header}   0: 0100007F:1F90 0100007F:E1D8 06 00000000:00000000\n"
-        )));
+        assert!(!has_listen_socket(
+            format!("{header}   0: 0100007F:1F90 0100007F:E1D8 01 00000000:00000000\n").as_bytes()
+        ));
+        assert!(!has_listen_socket(
+            format!("{header}   0: 0100007F:1F90 0100007F:E1D8 06 00000000:00000000\n").as_bytes()
+        ));
         // Header only -> false.
-        assert!(!has_listen_socket(header));
+        assert!(!has_listen_socket(header.as_bytes()));
         // Short/malformed row -> false (no panic, no match).
-        assert!(!has_listen_socket(&format!("{header}garbage\n")));
-        assert!(!has_listen_socket(&format!(
-            "{header}   0: only two fields\n"
-        )));
+        assert!(!has_listen_socket(format!("{header}garbage\n").as_bytes()));
+        assert!(!has_listen_socket(
+            format!("{header}   0: only two fields\n").as_bytes()
+        ));
     }
 
     #[test]
     fn has_listen_socket_skips_header_line() {
         // The header's 4th field is "st", never "0A", but a malformed header
         // whose 4th field IS 0A-looking must not count as a listener.
-        assert!(!has_listen_socket("a b c 0A\n"));
+        assert!(!has_listen_socket(&b"a b c 0A\n"[..]));
         // A LISTEN row in tcp6-shaped content still counts.
         let tcp6 = "  sl  local_address                         remote_address                        st tx_queue\n";
         assert!(has_listen_socket(
-            &format!("{tcp6}   0: 00000000000000000000000000000000:1F90 00000000000000000000000000000000:0000 0A 00000000:00000000\n")
+            format!("{tcp6}   0: 00000000000000000000000000000000:1F90 00000000000000000000000000000000:0000 0A 00000000:00000000\n").as_bytes()
         ));
+    }
+
+    #[test]
+    fn listener_scan_stops_at_the_first_match() {
+        let mut rows = &b"header\n1: a b 01\n2: c d 0A\n3: e f 06\n"[..];
+        assert!(has_listen_socket(&mut rows));
+        assert_eq!(rows, b"3: e f 06\n");
+    }
+
+    #[test]
+    fn listener_scan_handles_split_rows_and_an_unterminated_last_row() {
+        let rows = &b"header\n1: a b 01\n2: c d 0A"[..];
+        assert!(has_listen_socket(BufReader::with_capacity(2, rows)));
     }
 
     #[test]
