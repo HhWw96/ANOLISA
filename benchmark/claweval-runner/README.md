@@ -176,7 +176,10 @@ before running the task again. You can inspect the answer or retry conversion
 without repeating the agent run. No grade is produced for a failed conversion.
 
 Batch inputs must select each task YAML only once and declare unique, nonempty string
-`task_id` values. Duplicate selections (including directory aliases), conflicting IDs,
+`task_id` values. Task IDs must remain distinct after trimming surrounding
+whitespace and lowercasing. For example, `T001` and `t001` would share a worker
+and cannot run in one batch.
+Duplicate selections (including directory aliases), conflicting IDs,
 and unreadable or invalid task YAMLs produce an error before gateway or worker setup.
 Use `--trials` to execute a task repeatedly.
 

@@ -462,8 +462,9 @@ def test_setup_parallel_workers_rejects_invalid_parallel_values(
         injector.setup_parallel_workers([], parallel=bad_parallel)  # type: ignore[arg-type]
 
 
-def test_setup_parallel_workers_rejects_duplicate_task_ids_without_modifying_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("second_id", ["T_DUP", "t_dup"])
+def test_duplicate_worker_ids_leave_config_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second_id: str
 ) -> None:
     _install_fake_claw_eval_modules(monkeypatch)
     cfg = tmp_path / "openclaw.json"
@@ -471,7 +472,7 @@ def test_setup_parallel_workers_rejects_duplicate_task_ids_without_modifying_con
     cfg.write_text(original, encoding="utf-8")
 
     t1 = _write_task_yaml(tmp_path / "a" / "task.yaml", "T_DUP")
-    t2 = _write_task_yaml(tmp_path / "b" / "task.yaml", "T_DUP")
+    t2 = _write_task_yaml(tmp_path / "b" / "task.yaml", second_id)
 
     injector = ToolInjector(cfg)
     with patch("ce_runner.tool_injector.init_config_defaults"):

@@ -64,7 +64,8 @@ from typing import Any
 from ._common import (OPENCLAW_CONFIG, _PYTHON, _agent_sessions_dir,
                        atomic_write_config, init_config_defaults,
                        load_task_yaml, log,
-                       mock_mcp_name, sandbox_mcp_name, task_agent_id)
+                       mock_mcp_name, register_batch_agent, sandbox_mcp_name,
+                       task_agent_id)
 from .skill_generator import cleanup_task_skill
 
 # Fixed sandbox tool names (from mcp_sandbox_tools.py)
@@ -489,7 +490,7 @@ class ToolInjector:
         contexts = {}
         mcp_servers: dict[str, dict] = {}
         loaded_tasks: dict[str, dict] = {}
-        seen_task_ids: set[str] = set()
+        seen_agents: dict[str, str] = {}
 
         for idx, task_yaml in enumerate(task_yamls):
             task = load_task_yaml(task_yaml)
@@ -499,9 +500,7 @@ class ToolInjector:
             if not isinstance(raw_task_id, str) or not raw_task_id.strip():
                 raise ValueError(f"Task YAML missing non-empty task_id: {task_yaml}")
             task_id = raw_task_id.strip()
-            if task_id in seen_task_ids:
-                raise ValueError(f"Duplicate task_id in parallel setup: {task_id}")
-            seen_task_ids.add(task_id)
+            agent_id = register_batch_agent(task_id, task_yaml, seen_agents)
             loaded_tasks[task_yaml] = task
 
             abs_task_yaml = os.path.abspath(task_yaml)
@@ -527,7 +526,7 @@ class ToolInjector:
                 "sandbox_mcp_name": None,
                 "sandbox_handle": None,
                 "sandbox_url": None,
-                "agent_id": task_agent_id(task_id),
+                "agent_id": agent_id,
             }
 
             # Every task gets a sandbox container slot.

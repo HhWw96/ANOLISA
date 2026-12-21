@@ -38,7 +38,7 @@ import yaml
 from ._common import (OPENCLAW_CONFIG, _REPO_DIR, attach_log_file,
                        detach_log_file, is_sandbox_task, load_config,
                        load_task_yaml, log, make_trace_dir,
-                       require_valid_config)
+                       register_batch_agent, require_valid_config)
 from .agent import DialogueProgress, last_agent_error, run_agent, run_agent_with_user_agent
 from .batch_resume import (
     atomic_write_json,
@@ -82,7 +82,7 @@ def _collect_task_inputs(
     directory_map: dict[str, str] = {}
     metadata: dict[str, dict[str, object]] = {}
     seen_paths: dict[Path, str] = {}
-    seen_ids: dict[str, str] = {}
+    seen_agents: dict[str, str] = {}
     for directory in task_dirs:
         task_yaml = os.path.join(directory, "task.yaml")
         canonical = Path(task_yaml).resolve()
@@ -98,9 +98,7 @@ def _collect_task_inputs(
         task_id = task.get("task_id")
         if not isinstance(task_id, str) or not task_id.strip():
             raise ValueError(f"{task_yaml}: expected a nonempty string task_id")
-        if task_id in seen_ids:
-            raise ValueError(f"Duplicate task_id {task_id!r}: {seen_ids[task_id]} and {task_yaml}")
-        seen_ids[task_id] = task_yaml
+        register_batch_agent(task_id, task_yaml, seen_agents)
         task_yamls.append(task_yaml)
         directory_map[task_yaml] = directory
         metadata[task_id] = {

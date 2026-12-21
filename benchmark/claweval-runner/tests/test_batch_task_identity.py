@@ -82,6 +82,23 @@ def test_different_yaml_paths_cannot_share_task_id(
     assert "T001" in output and "T002" in output
 
 
+@pytest.mark.parametrize("second_id", ["t001", " T001 ", " t001 "])
+def test_colliding_worker_ids_stop_before_gateway(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    second_id: str,
+) -> None:
+    _task(tmp_path, "first", "task_id: T001\n")
+    _task(tmp_path, "second", f"task_id: {json.dumps(second_id)}\n")
+    with pytest.raises(SystemExit) as error:
+        _run_selected(tmp_path, "first,second", monkeypatch)
+    assert error.value.code == 1
+    output = capsys.readouterr().out
+    assert "claweval-t001" in output
+    assert "first" in output and "second" in output
+
+
 @pytest.mark.parametrize(
     "content",
     ["task_name: missing\n", "task_id: null\n", "task_id: 42\n", "task_id: ' '\n"],

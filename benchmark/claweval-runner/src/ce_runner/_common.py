@@ -123,6 +123,20 @@ def task_agent_id(task_id: str) -> str:
     return f"claweval-{task_id}".lower()
 
 
+def register_batch_agent(
+    task_id: str, task_yaml: str, seen: dict[str, str]
+) -> str:
+    """Reserve the worker ID used by parallel setup, keeping task metadata intact."""
+    agent_id = task_agent_id(task_id.strip())
+    if agent_id in seen:
+        raise ValueError(
+            f"Duplicate task_id {task_id!r} for worker {agent_id!r}: "
+            f"{seen[agent_id]} and {task_yaml}"
+        )
+    seen[agent_id] = task_yaml
+    return agent_id
+
+
 def _mcp_server_key(prefix: str, task_id: str) -> str:
     """Return the MCP server key for a claw-eval task, ensuring ≤ 30 chars.
 
