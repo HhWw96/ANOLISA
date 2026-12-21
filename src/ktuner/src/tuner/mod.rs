@@ -3396,6 +3396,18 @@ pub struct VerifyResult {
     pub degraded: Vec<String>,
 }
 
+// A conflicting name stays ambiguous even if a later row repeats one sample.
+fn samples_by_name(run: &[BenchResult]) -> HashMap<&str, Option<&BenchResult>> {
+    let mut by_name = HashMap::new();
+    for sample in run {
+        let slot = by_name.entry(sample.name.as_str()).or_insert(Some(sample));
+        if slot.is_some_and(|prior| prior.value != sample.value || prior.unit != sample.unit) {
+            *slot = None;
+        }
+    }
+    by_name
+}
+
 /// Compare the before/after bench runs metric by metric and report which
 /// ones degraded. Pairing is by `BenchResult.name`, never by position: bench
 /// suites emit results in completion order, so a re-run may reorder the
@@ -3404,6 +3416,10 @@ pub struct VerifyResult {
 /// back a fully improved system. A before-metric with no after-partner, or a
 /// change that cannot be graded (`b.value <= 0.0`, non-finite `a.value`),
 /// counts as degraded: unverifiable is never silently clean.
+///
+/// Report each baseline name once, in first-seen order. Repeated samples
+/// with the same value and unit count once. Conflicting samples within
+/// either run make the metric unverifiable, regardless of arrival order.
 pub fn verify_and_report(before: &[BenchResult], after: &[BenchResult]) -> VerifyResult {
     progress!("  {}", "性能对比 (before → after)".bold());
     progress!(
@@ -3417,22 +3433,26 @@ pub fn verify_and_report(before: &[BenchResult], after: &[BenchResult]) -> Verif
 
     let mut degraded = Vec::new();
 
-    let after_by_name: HashMap<&str, &BenchResult> =
-        after.iter().map(|a| (a.name.as_str(), a)).collect();
+    let mut before_by_name = samples_by_name(before);
+    let mut after_by_name = samples_by_name(after);
 
-    for b in before {
-        let Some(a) = after_by_name.get(b.name.as_str()) else {
-            // The after-run lost this metric (bench error, partial run). zip
-            // truncation used to drop it from the comparison entirely; a
-            // metric that cannot be verified must be surfaced instead.
-            degraded.push(b.name.clone());
-            let before_val = format!("{:>8.2} {:<10}", b.value, b.unit);
-            let after_val = format!("{:>8} {:<10}", "—", "");
+    for original in before {
+        // Consume each name on its first occurrence to preserve report order.
+        let Some(baseline) = before_by_name.remove(original.name.as_str()) else {
+            continue;
+        };
+        let measured = after_by_name.remove(original.name.as_str()).flatten();
+        let (Some(b), Some(a)) = (baseline, measured) else {
+            degraded.push(original.name.clone());
+            let display = |sample: Option<&BenchResult>| match sample {
+                Some(s) => format!("{:>8.2} {:<10}", s.value, s.unit),
+                None => format!("{:>8} {:<10}", "—", ""),
+            };
             progress!(
                 "  {:<24} {}  {} {}",
-                b.name,
-                before_val,
-                after_val,
+                original.name,
+                display(baseline),
+                display(measured),
                 "无法验证 ⚠".red()
             );
             continue;
