@@ -167,7 +167,7 @@ pub(crate) async fn delete_snapshots_locked(
     }
 }
 
-/// Persists cleanup changes to `index.json` and the manifest.
+/// Returns the index write result after a best-effort manifest update.
 ///
 /// Callers retain the workspace mutation mutex through this function, so no
 /// newer workspace mutation can be overwritten by this index snapshot.
@@ -176,15 +176,14 @@ pub(crate) async fn persist_index_after_cleanup(
     arc: &Arc<RwLock<WorkspaceState>>,
     snap_dir: &Path,
     label: &str,
-) {
+) -> anyhow::Result<()> {
     let ws = arc.read().await;
-    if let Err(e) = index_store::save(snap_dir, &ws.index).await {
-        tracing::warn!("{}: failed to save index: {:#}", label, e);
-    }
+    let saved = index_store::save(snap_dir, &ws.index).await;
     drop(ws);
     if let Err(e) = state.save_manifest().await {
         tracing::warn!("{}: save_manifest failed: {:#}", label, e);
     }
+    saved
 }
 
 /// Ensure `dir` exists; warn-only because every caller is in a per-ws loop
@@ -1108,7 +1107,21 @@ pub async fn cleanup_snapshots(
 
     let outcome = delete_snapshots_locked(state, &arc, &ws_id, &to_remove_ids, "cleanup").await;
     if outcome.index_changed {
-        persist_index_after_cleanup(state, &arc, &snap_dir, "cleanup").await;
+        // Backend removals have already taken effect. Keep the live index
+        // and include any per-snapshot failures in the persistence error.
+        persist_index_after_cleanup(state, &arc, &snap_dir, "cleanup")
+            .await
+            .with_context(|| {
+                let mut message = format!(
+                    "cleanup_snapshots: failed to save index.json after removing {}/{} records",
+                    outcome.removed.len(),
+                    to_remove_ids.len()
+                );
+                if !outcome.failed.is_empty() {
+                    message.push_str(&format!(", failed: {:?}", outcome.failed));
+                }
+                message
+            })?;
     }
     if !outcome.failed.is_empty() {
         // User-triggered → surface partial failure as Err so the CLI exits non-zero.
@@ -3078,6 +3091,64 @@ mod tests {
                 );
             }
         }
+    }
+
+    async fn check_cleanup_index_error(fail_ids: &[&str]) -> String {
+        let temp = tempfile::tempdir().unwrap();
+        let ws_id = "ws-cleanup-save";
+        let data = temp.path().join("data");
+        let subvol = data.join(ws_id);
+        std::fs::create_dir_all(&subvol).unwrap();
+        let link = temp.path().join("workspace");
+        std::os::unix::fs::symlink(&subvol, &link).unwrap();
+        let backend = PartialFailBackend::new(data, fail_ids.iter().map(|id| id.to_string()));
+        let state = Arc::new(DaemonState::new(
+            test_config(),
+            Arc::new(backend),
+            temp.path().join("state"),
+        ));
+        let index = chain_index(&link, ws_id, 2);
+        let dir = state.index_dir(ws_id);
+        std::fs::create_dir_all(&dir).unwrap();
+        index_store::save(&dir, &index).await.unwrap();
+        state.register_workspace(ws_id.into(), link, index).unwrap();
+
+        ws_ckpt_common::persist::test_support::fail_next_atomic_rename(
+            dir.join(ws_ckpt_common::INDEX_FILE),
+        );
+        let err = cleanup_snapshots(&state, ws_id, Some(0))
+            .await
+            .expect_err("the updated index was not saved");
+        let message = format!("{err:#}");
+        assert!(message.contains("index.json"), "{message}");
+
+        // The old file survived the failed rename. Restoring its entries in
+        // memory would resurrect snapshots already removed by the backend.
+        let saved = index_store::load(&dir).await.unwrap();
+        assert_eq!(saved.snapshots.len(), 2);
+        let arc = state.get_by_wsid(ws_id).unwrap();
+        let ws = arc.read().await;
+        assert_eq!(ws.index.snapshots.len(), fail_ids.len());
+        for &id in fail_ids {
+            assert!(ws.index.snapshots.contains_key(id));
+        }
+        message
+    }
+
+    #[tokio::test]
+    async fn cleanup_index_error_after_successful_deletes() {
+        let message = check_cleanup_index_error(&[]).await;
+        assert!(message.contains("2/2"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn cleanup_index_error_preserves_backend_failure() {
+        let message = check_cleanup_index_error(&["snap-2"]).await;
+        assert!(message.contains("1/2"), "{message}");
+        assert!(
+            message.contains("simulated backend failure for snap-2"),
+            "{message}"
+        );
     }
 
     #[tokio::test]

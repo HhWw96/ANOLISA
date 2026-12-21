@@ -180,6 +180,10 @@ deletes older eligible snapshots across the workspace, including manual ones.
 Scheduled cleanup is off by default. Its default interval is 24 hours, so a busy
 workspace can fill up between runs.
 
+If manual cleanup cannot save `index.json`, it exits with a nonzero status.
+Completed deletions still take effect. After fixing the write error, check
+`ws-ckpt list -w <workspace>` before deciding whether to delete more snapshots.
+
 ### Listing large snapshot histories
 
 `list` uses byte-bounded cursor pages internally. With neither `--limit` nor
