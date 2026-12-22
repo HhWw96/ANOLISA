@@ -480,6 +480,12 @@ agent remain unchanged; `memory_capture` is used by the hook. If the server lack
 this tool, the hook logs the failure and does not fall back to `memory_observe`.
 Previously stored observations are not relabeled or deleted.
 
+`memory_summary` uses the same category for `by_category` and each entry in
+`recent_memories`. An explicit `category` in frontmatter takes precedence.
+Otherwise, `facts/lesson/example.md` inherits `lesson` from its directory.
+Files outside a fact category, such as `tasks/build.md` or
+`notes/lesson/draft.md`, count as `uncategorized` unless explicitly tagged.
+
 `memory_summary` counts the `concepts` and `files` frontmatter lists in
 `top_concepts` and `top_files`. It accepts JSON string arrays and the block lists
 written by `mem_import`, so these rankings survive an AMA export/import round trip.

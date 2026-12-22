@@ -214,11 +214,14 @@ pub fn memory_summary(svc: &MemoryService, recent_limit: usize) -> Result<Memory
             *summary.by_source.entry(source.to_owned()).or_insert(0) += 1;
         }
 
-        // Category tracking
-        // Infer a missing category from paths such as facts/<category>/...
-        let category = fields
-            .category
-            .unwrap_or_else(|| rel_path.split('/').nth(1).unwrap_or("uncategorized"));
+        // Only facts/<category>/... encodes a category. In tasks/<id>.md
+        // the second component would create a new category for every task.
+        let category = fields.category.unwrap_or_else(|| {
+            rel_path
+                .strip_prefix("facts/")
+                .and_then(|rest| rest.split_once('/'))
+                .map_or("uncategorized", |(name, _)| name)
+        });
         *summary.by_category.entry(category.to_owned()).or_insert(0) += 1;
 
         // Import writes JSON arrays as block lists; use the export reader for

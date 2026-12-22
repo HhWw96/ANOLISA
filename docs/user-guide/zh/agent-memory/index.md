@@ -422,6 +422,11 @@ allow/deny 修复。所有在运行时读取授权的校验（采集与整合一
 由钩子调用。服务端不支持此工具时，钩子记录失败，不会回退到 `memory_observe`。
 已经保存的记录不会被重新标记或删除。
 
+`memory_summary` 的 `by_category` 统计与 `recent_memories` 条目使用相同的分类规则。
+文件头中的 `category` 优先。未指定时，`facts/lesson/example.md` 从目录继承
+`lesson`。没有显式分类且不在事实类别目录中的文件，如 `tasks/build.md` 和
+`notes/lesson/draft.md`，均计入 `uncategorized`。
+
 `memory_summary` 将 frontmatter 的 `concepts` 和 `files` 列表统计到
 `top_concepts` 和 `top_files`。它接受 JSON 字符串数组以及 `mem_import` 写出的块列表（block list），
 因此这些排名在 AMA 导出、导入往返后仍会保留。

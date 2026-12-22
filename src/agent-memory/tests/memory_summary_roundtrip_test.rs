@@ -32,6 +32,72 @@ fn rankings(summary: &MemorySummary) -> (BTreeMap<String, usize>, BTreeMap<Strin
 }
 
 #[test]
+fn summary_categories_do_not_grow_with_the_task_inventory() {
+    let (_dir, svc) = service();
+    for id in ["build", "release"] {
+        agent_memory::tools::memory_task_save(
+            &svc,
+            "Build",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(id),
+        )
+        .unwrap();
+    }
+    for limit in [0, 1, 2] {
+        let summary = memory_summary(&svc, limit).unwrap();
+        assert_eq!(summary.total_memories, 2);
+        assert_eq!(summary.by_category.len(), 1);
+        assert_eq!(summary.by_category.get("uncategorized"), Some(&2));
+        assert_eq!(summary.recent_memories.len(), limit);
+        for entry in summary.recent_memories {
+            assert_eq!(entry.category, "uncategorized");
+        }
+    }
+}
+
+#[test]
+fn summary_categories_prefer_metadata_then_fact_directories() {
+    let (_dir, svc) = service();
+    let entries = [
+        ("notes/lesson/draft.md", "note", "uncategorized"),
+        ("facts/flat.md", "flat", "uncategorized"),
+        ("facts/lesson/sub/a.md", "fact", "lesson"),
+        (
+            "facts/lesson/b.md",
+            "---\ncategory: project\n---\n",
+            "project",
+        ),
+        (
+            "notes/status.md",
+            "---\ncategory: project\n---\n",
+            "project",
+        ),
+    ];
+    for (path, body, _) in entries {
+        svc.write(path, body, false).unwrap();
+    }
+    let summary = memory_summary(&svc, entries.len()).unwrap();
+    assert_eq!(summary.by_category.len(), 3);
+    assert_eq!(summary.by_category.get("uncategorized"), Some(&2));
+    assert_eq!(summary.by_category.get("lesson"), Some(&1));
+    assert_eq!(summary.by_category.get("project"), Some(&2));
+    let recent: BTreeMap<_, _> = summary
+        .recent_memories
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry.category.as_str()))
+        .collect();
+    for (path, _, category) in entries {
+        assert_eq!(recent[path], category, "{path}");
+    }
+}
+
+#[test]
 fn ama_roundtrip_keeps_summary_rankings() {
     let (_source_dir, source) = service();
     source.write(
