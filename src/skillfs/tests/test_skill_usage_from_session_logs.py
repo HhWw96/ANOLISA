@@ -184,6 +184,92 @@ class TestNativeSkillReads(SessionLogsTestCase):
         self.assertEqual(report["by_agent"], {"agent-1": {"web": 2}})
 
 
+class TestIncompleteSessionInput(SessionLogsTestCase):
+    def test_discovery_keeps_native_glob_case_rules(self) -> None:
+        self.write_log([tool_call("cat skills/alpha/SKILL.md")])
+        self.log.with_name("other.JSONL").write_bytes(self.log.read_bytes())
+        expected = len(list(self.log.parent.glob("*.jsonl")))
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Total skill calls: {expected}", result.stdout)
+
+    def test_missing_agents_must_not_publish_zero_counts(self) -> None:
+        output = self.logs_dir / "usage.json"
+        missing = self.logs_dir / "missing"
+        result = self.run_cli("--logs-dir", str(missing), "--output", str(output))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(str(missing / "agents"), result.stderr)
+        self.assertNotIn("Report saved", result.stdout)
+        self.assertFalse(output.exists())
+
+    def test_empty_sessions_and_an_agent_without_sessions_are_valid(self) -> None:
+        (self.logs_dir / "agents" / "unused").mkdir()
+        output = self.logs_dir / "usage.json"
+        result = self.run_cli("--output", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(output.read_bytes())["by_agent"], {})
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directory permissions")
+    def test_unreadable_directory_keeps_the_complete_report(self) -> None:
+        self.write_log([tool_call("cat skills/alpha/SKILL.md")])
+        folder = self.logs_dir / "agents" / "agent-2" / "sessions"
+        folder.mkdir(parents=True)
+        (folder / "other.jsonl").write_text(
+            tool_call("cat skills/beta/SKILL.md") + "\n", encoding="utf-8"
+        )
+        output = self.logs_dir / "usage.json"
+        args = ("--output", str(output))
+        self.assertEqual(self.run_cli(*args).returncode, 0)
+        before = output.read_bytes()
+        self.assertEqual(len(json.loads(before)["by_agent"]), 2)
+        self.addCleanup(folder.chmod, 0o700)
+        folder.chmod(0o100)
+        if os.access(folder, os.R_OK):
+            self.skipTest("user can still list the directory")
+        result = self.run_cli(*args)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(str(folder), result.stderr)
+        self.assertIn("alpha: 1", result.stdout)
+        self.assertNotIn("Report saved", result.stdout)
+        self.assertEqual(output.read_bytes(), before)
+
+    def test_read_error_discards_the_unfinished_session(self) -> None:
+        import contextlib
+        import io
+        import runpy
+
+        self.write_log([tool_call("cat skills/alpha/SKILL.md")])
+        other = self.log.with_name("other.jsonl")
+        other.write_text(tool_call("cat skills/beta/SKILL.md") + "\n", encoding="utf-8")
+
+        class PartialLog(io.BytesIO):
+            def __next__(self) -> bytes:
+                if self.tell():
+                    raise OSError("interrupted read")
+                return super().__next__()
+
+        original_open = open
+        data = other.read_bytes()
+
+        def interrupted(path, mode="r", *args, **kwargs):
+            if mode == "rb" and path == other:
+                return PartialLog(data)
+            return original_open(path, mode, *args, **kwargs)
+
+        out, err = io.StringIO(), io.StringIO()
+        args = [str(SCRIPT), "--logs-dir", str(self.logs_dir)]
+        with mock.patch.object(sys, "argv", args), mock.patch(
+            "builtins.open", interrupted
+        ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as stop:
+                runpy.run_path(str(SCRIPT), run_name="__main__")
+        self.assertEqual(stop.exception.code, 1)
+        self.assertIn(str(other), err.getvalue())
+        self.assertIn("interrupted read", err.getvalue())
+        self.assertIn("alpha: 1", out.getvalue())
+        self.assertNotIn("beta", out.getvalue())
+
+
 class TestWorkspaceFallback(SessionLogsTestCase):
     def test_config_is_agent_specific_and_cwd_wins(self) -> None:
         ws = self.logs_dir / "configured"

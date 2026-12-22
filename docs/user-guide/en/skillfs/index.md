@@ -732,6 +732,12 @@ Reading `docs/soft-skills/communication/SKILL.md` adds no calls. Counts
 estimate usage from requests, even if a read later fails. The script shipped
 with v0.6.1 only checks shell commands.
 
+If the script cannot list the agents or session logs, or cannot finish
+reading a session, it reports the affected path on stderr and exits with
+status 1. It can still show counts from fully read sessions in the terminal.
+It leaves any existing `--output` report unchanged. An agent without a
+sessions directory or with an empty one contributes zero calls.
+
 For copilot-shell chat logs, `skill_usage_from_chat_logs.py` ranks skills by
 decreasing call count, then by ascending name before applying `--top N`
 (default: 50). The optional `--all-tools` list uses the same rule separately.

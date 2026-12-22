@@ -44,6 +44,8 @@ OpenClaw 报告按请求估算使用次数。`cat skills/triage/SKILL.md` 和用
 读取 `skills/triage/SKILL.md` 各计入 `triage` 一次，即使读取最终失败也会计数。
 原生 `read` 使用 `path`，缺少该字段时使用 `file_path`。
 读取 `docs/soft-skills/communication/SKILL.md` 不计入技能调用。
+如果无法列出或读完会话日志，脚本会以状态码 1 退出，保留原有 JSON 报告。
+请先检查标准错误中的路径，恢复访问后重新统计，再据此选择主视图中的技能。
 
 输出示例：
 ```

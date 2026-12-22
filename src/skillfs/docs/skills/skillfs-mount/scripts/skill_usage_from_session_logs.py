@@ -321,10 +321,28 @@ def analyze_session_file(
                                 by_skill[skill_name] += 1
                                 by_date[session_date][skill_name] += 1
 
-    except OSError as e:
-        print(f"Error reading {session_file}: {e}")
+    except OSError as exc:
+        # A partial session must not contribute a prefix of its calls.
+        raise OSError(f"Cannot read {session_file}: {exc.strerror or exc}") from exc
 
     return workspace or "unknown", dict(by_skill), {k: dict(v) for k, v in by_date.items()}
+
+
+def _session_files(agent_dir: Path) -> list[Path] | None:
+    """An agent may have no sessions yet. A failed listing is different."""
+    if not stat.S_ISDIR(agent_dir.stat().st_mode):
+        return None
+    sessions = agent_dir / "sessions"
+    try:
+        sessions.stat()
+    except FileNotFoundError:
+        return None
+
+    # Path.glob suppresses directory read errors, including permission failures.
+    return [
+        path for path in sessions.iterdir()
+        if path.match("*.jsonl") and stat.S_ISREG(path.stat().st_mode)
+    ]
 
 
 def analyze_all_sessions(logs_dir: Path) -> dict:
@@ -338,29 +356,35 @@ def analyze_all_sessions(logs_dir: Path) -> dict:
         "by_date": defaultdict(lambda: defaultdict(int)),
         "by_session": [],
         "workspaces": configured.copy(),
+        "input_errors": [],
     }
 
-    if not agents_dir.exists():
-        print(f"Agents directory not found: {agents_dir}")
+    try:
+        agents = list(agents_dir.iterdir())
+    except OSError as exc:
+        results["input_errors"].append(str(exc))
         return results
 
-    for agent_dir in agents_dir.iterdir():
-        if not agent_dir.is_dir():
+    for agent_dir in agents:
+        try:
+            session_files = _session_files(agent_dir)
+        except OSError as exc:
+            results["input_errors"].append(str(exc))
+            continue
+        if session_files is None:
             continue
 
         agent_id = agent_dir.name
-        sessions_dir = agent_dir / "sessions"
-
-        if not sessions_dir.exists():
-            continue
-
-        session_files = [path for path in sessions_dir.glob("*.jsonl") if path.is_file()]
         print(f"Analyzing agent '{agent_id}': {len(session_files)} session files")
 
         for session_file in session_files:
-            workspace, by_skill, by_date = analyze_session_file(
-                session_file, configured.get(agent_id)
-            )
+            try:
+                workspace, by_skill, by_date = analyze_session_file(
+                    session_file, configured.get(agent_id)
+                )
+            except OSError as exc:
+                results["input_errors"].append(str(exc))
+                continue
 
             if workspace != "unknown" and agent_id not in results["workspaces"]:
                 results["workspaces"][agent_id] = workspace
@@ -493,6 +517,12 @@ def main():
 
     print(f"Analyzing session logs under: {args.logs_dir}")
     results = analyze_all_sessions(args.logs_dir)
+    if results["input_errors"]:
+        if results["by_session"]:
+            print("Partial results from fully read sessions:")
+            print_report(results, args.mode)
+        errors = "\n".join(results["input_errors"])
+        parser.exit(1, f"Incomplete session input:\n{errors}\n")
 
     if args.output:
         output = {
