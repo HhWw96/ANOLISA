@@ -33,55 +33,55 @@ impl WorkloadType {
     }
 }
 
-pub fn classify(info: &SystemInfo) -> WorkloadType {
-    // Process-based heuristics
-    let has_db = info.has_process("postgres")
+// Keep service membership separate from classification priority. Rules on a
+// mixed host may need to see a service that did not win the classification.
+pub(crate) fn has_non_mongo_database(info: &SystemInfo) -> bool {
+    info.has_process("postgres")
         || info.has_process("mysqld")
-        // MariaDB 10.4+ runs as mariadbd; the same OLTP workload as MySQL.
         || info.has_process("mariadbd")
-        // TiDB is an OLTP database and TiKV its distributed KV store — both
-        // are services the engine already detects (KNOWN_SERVICES); the
-        // io-latency profile is defined as "OLTP databases, KV stores".
         || info.has_process("tidb-server")
         || info.has_process("tikv-server")
-        || info.has_process("mongod")
         || info.has_process("clickhouse")
-        // oracle is the one OLTP database the canonical predicate already
-        // counts (is_database_present); the THP rule counted it in 64bd828e0.
-        // An Oracle-only host is an io-latency workload, not mixed.
-        || info.has_process("oracle");
-    let has_cache = info.has_process("redis-server")
-        // Valkey is the Linux Foundation's fork of Redis 7.2.4 - a drop-in
-        // `valkey-server` binary with the same event-loop, memory-resident
-        // cache workload, so the cache class must count it too.
+        || info.has_process("oracle")
+}
+
+pub(crate) fn is_database_present(info: &SystemInfo) -> bool {
+    has_non_mongo_database(info) || info.has_process("mongod")
+}
+
+pub(crate) fn has_cache_or_search(info: &SystemInfo) -> bool {
+    info.has_process("redis-server")
         || info.has_process("valkey-server")
         || info.has_process("memcached")
         || info.has_process("etcd")
-        // ZooKeeper and Consul are the same in-memory coordination-KV class
-        // as etcd; the runtime marker table already resolves
-        // org.apache.zookeeper to the "zookeeper" service.
         || info.has_process("zookeeper")
-        || info.has_process("consul");
-    let has_web = info.has_process("nginx")
+        || info.has_process("consul")
+        || info.has_process("elasticsearch")
+        || info.has_process("opensearch")
+        || info.has_process("solr")
+}
+
+pub(crate) fn has_web_service(info: &SystemInfo) -> bool {
+    info.has_process("nginx")
         || info.has_process("httpd")
-        // Debian/Ubuntu/SUSE run the Apache binary as `apache2`; RHEL and
-        // the httpd name cover the same server. Without this branch every
-        // Debian Apache host classified as mixed, not network-intensive.
         || info.has_process("apache2")
         || info.has_process("envoy")
         || info.has_process("haproxy")
-        || info.has_process("caddy");
-    let has_java = info.has_process("java");
-    let has_search = info.has_process("elasticsearch")
-        || info.has_process("opensearch")
-        // Apache Solr is the same Lucene-based, JVM-resident search workload as
-        // the two above: the runtime marker table resolves its daemon command
-        // line to the `solr` service and the report lists it, while the class
-        // lists that size a search host - this one and the three hand-rolled
-        // copies of it in the rule layer - skipped it, so a Solr host kept the
-        // stock swappiness, dirty limits, THP policy, vfs_cache_pressure and
-        // busy-poll values its Elasticsearch sibling is advised on.
-        || info.has_process("solr");
+        || info.has_process("caddy")
+}
+
+/// Classify a mixed host by the highest-priority service group present.
+pub fn classify(info: &SystemInfo) -> WorkloadType {
+    if is_database_present(info) {
+        return WorkloadType::IoLatency;
+    }
+    if has_cache_or_search(info) {
+        return WorkloadType::MemoryIntensive;
+    }
+    if has_web_service(info) {
+        return WorkloadType::NetworkIntensive;
+    }
+
     let has_streaming = info.has_process("kafka")
         || info.has_process("flink")
         || info.has_process("spark")
@@ -98,32 +98,11 @@ pub fn classify(info: &SystemInfo) -> WorkloadType {
         // Pulsar keeps its ledgers on BookKeeper bookies, which append and
         // replay them sequentially.
         || info.has_process("bookkeeper");
-
-    if has_db {
-        return WorkloadType::IoLatency;
-    }
-
-    if has_cache {
-        return WorkloadType::MemoryIntensive;
-    }
-
-    if has_search {
-        return WorkloadType::MemoryIntensive;
-    }
-
-    if has_web && !has_db {
-        return WorkloadType::NetworkIntensive;
-    }
-
     if has_streaming {
-        return WorkloadType::IoThroughput;
+        WorkloadType::IoThroughput
+    } else {
+        WorkloadType::Mixed
     }
-
-    if has_java {
-        return WorkloadType::Mixed;
-    }
-
-    WorkloadType::Mixed
 }
 
 #[cfg(test)]
