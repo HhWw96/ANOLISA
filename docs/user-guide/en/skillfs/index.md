@@ -755,6 +755,12 @@ separate report file. The script replaces an existing report but rejects
 link to a log rotated during the scan. If the script reports a conflict,
 choose a different output file and run it again.
 
+If the script cannot list the agents or session logs, or cannot finish
+reading a session, it reports the affected path on stderr and exits with
+status 1. It can still show counts from fully read sessions in the terminal.
+It leaves any existing `--output` report unchanged. An agent without a
+sessions directory or with an empty one contributes zero calls.
+
 For copilot-shell chat logs, `skill_usage_from_chat_logs.py` ranks skills by
 decreasing call count, then by ascending name before applying `--top N`
 (default: 50). The optional `--all-tools` list uses the same rule separately.
