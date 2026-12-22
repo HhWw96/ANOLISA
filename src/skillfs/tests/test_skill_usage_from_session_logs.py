@@ -526,6 +526,40 @@ class TestPrefixedSkillAttribution(SessionLogsTestCase):
         sys.path.pop(0)
         sys.modules.pop("skill_usage_from_session_logs", None)
 
+    def test_unrelated_commands_skip_discovered_paths(self):
+        workspace = self.logs_dir / "ws"
+        for name in ("web", "web-search"):
+            (workspace / "skills" / name).mkdir(parents=True)
+        self.write_log(
+            [
+                json.dumps({"cwd": str(workspace)}),
+                tool_call("git status"),
+                tool_call("ls docs"),
+                tool_call("pwd"),
+            ]
+        )
+        skill_usage = self.import_script()
+        try:
+            with mock.patch.object(
+                skill_usage, "_references_path", wraps=skill_usage._references_path
+            ) as check:
+                _, counts, _ = skill_usage.analyze_session_file(self.log)
+            self.assertEqual(counts, {})
+            check.assert_not_called()
+        finally:
+            self.release_script()
+
+    def test_multiple_matches_keep_path_priority_and_name_tiebreak(self):
+        skill_usage = self.import_script()
+        try:
+            paths = {name: f"/ws/skills/{name}" for name in ("x", "beta", "alfa")}
+            command = "ls /ws/skills/x /ws/skills/beta /ws/skills/alfa"
+            for order in (paths, dict(reversed(paths.items()))):
+                actual = skill_usage.find_skill_in_command(command, order)
+                self.assertEqual(actual, "alfa")
+        finally:
+            self.release_script()
+
     def test_prefixed_skill_path_is_not_misattributed(self):
         skill_usage = self.import_script()
         try:

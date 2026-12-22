@@ -200,16 +200,16 @@ def find_skill_in_command(command: str,
     if not command:
         return None
 
-    # Longest (most specific) path first. With the boundary check above a
-    # command that references exactly one skill matches it no matter the
-    # dict order; when a command genuinely references several skills, the
-    # most specific path wins so the attribution stays deterministic
-    # across readdir orders.
-    for skill_name, skill_path in sorted(
-        (skill_paths or {}).items(), key=lambda item: (-len(item[1]), item[0])
-    ):
-        if _references_path(command, skill_path):
-            return skill_name
+    # A command may name several skills. Rank only whole-path matches,
+    # keeping the longest path and then the first name in lexical order.
+    matches = (
+        (-len(path), name)
+        for name, path in (skill_paths or {}).items()
+        if _references_path(command, path)
+    )
+    best = min(matches, default=None)
+    if best is not None:
+        return best[1]
 
     return _first_skill_dir_name(_FALLBACK_SKILL, command, skill_paths)
 
@@ -244,6 +244,10 @@ def _skill_from_tool_call(item: dict, skill_paths: dict | None) -> str | None:
 
     command = args.get("command")
     if not isinstance(command, str):
+        return None
+    # Both fallbacks require "skills/". Discovered paths also contain
+    # that component, with the native separator on Windows.
+    if "skills/" not in command and "skills\\" not in command:
         return None
     skill = find_skill_in_command(command, skill_paths)
     return skill or extract_skill_from_command_direct(command, skill_paths)
