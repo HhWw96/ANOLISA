@@ -2363,6 +2363,17 @@ const RUNTIME_SERVICE_MARKERS: &[(&str, &str)] = &[
     ("rabbit", "rabbitmq"),
 ];
 
+// Only the fixed markers are shared. Candidate names belong to one command line.
+fn runtime_marker_tokens() -> &'static [Vec<String>] {
+    static TOKENS: std::sync::OnceLock<Vec<Vec<String>>> = std::sync::OnceLock::new();
+    TOKENS.get_or_init(|| {
+        RUNTIME_SERVICE_MARKERS
+            .iter()
+            .map(|(marker, _)| name_tokens(marker))
+            .collect()
+    })
+}
+
 /// Decide the service a generic-runtime process (java/python/node/...) runs
 /// from its raw NUL-separated cmdline.
 ///
@@ -2470,10 +2481,6 @@ fn runtime_service_from_cmdline(cmdline: &str) -> Option<&'static str> {
         }
     }
 
-    let marker_tokens: Vec<Vec<String>> = RUNTIME_SERVICE_MARKERS
-        .iter()
-        .map(|(marker, _)| name_tokens(marker))
-        .collect();
     let names: Vec<CandidateName> = candidates
         .iter()
         .map(|c| {
@@ -2488,7 +2495,7 @@ fn runtime_service_from_cmdline(cmdline: &str) -> Option<&'static str> {
         })
         .collect();
 
-    for ((_, svc), needle) in RUNTIME_SERVICE_MARKERS.iter().zip(marker_tokens.iter()) {
+    for ((_, svc), needle) in RUNTIME_SERVICE_MARKERS.iter().zip(runtime_marker_tokens()) {
         if names.iter().any(|name| name.matches(needle)) {
             return Some(svc);
         }
@@ -5537,6 +5544,16 @@ mod tests {
         // Elasticsearch, including a versioned jar basename.
         let cmdline = "java\0-jar\0/usr/share/elasticsearch-8.12.0/lib/elasticsearch-8.12.0.jar";
         assert_eq!(runtime_service_from_cmdline(cmdline), Some("elasticsearch"));
+    }
+
+    #[test]
+    fn runtime_marker_tokens_are_reused_in_table_order() {
+        let tokens = runtime_marker_tokens();
+        assert!(std::ptr::eq(tokens, runtime_marker_tokens()));
+        assert_eq!(tokens.len(), RUNTIME_SERVICE_MARKERS.len());
+        for ((marker, _), cached) in RUNTIME_SERVICE_MARKERS.iter().zip(tokens) {
+            assert_eq!(cached, &name_tokens(marker), "{marker}");
+        }
     }
 
     /// Every canonical name the runtime markers resolve has to be reportable:
