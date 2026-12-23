@@ -41,10 +41,25 @@ mod java_application_argument_regressions {
     }
 
     #[test]
-    fn non_java_runtime_matching_keeps_its_existing_behavior() {
+    fn script_arguments_do_not_name_a_service() {
+        for cmdline in [
+            "node\0/opt/app/server.js\0kafka",
+            "/usr/bin/nodejs\0/opt/app/server.js\0-jar\0kafka-3.1.jar\0",
+            "python3\0/opt/demo worker.py\0--backend\0elasticsearch\0",
+            "python\0/opt/app/report.py\0--config\0/tmp/solr.json",
+            "ruby\0/opt/app/worker.rb\0--\0zookeeper",
+        ] {
+            assert_eq!(runtime_service_from_cmdline(cmdline), None, "{cmdline:?}");
+        }
+    }
+
+    #[test]
+    fn script_names_keep_their_identity_before_application_arguments() {
         for (cmdline, expected) in [
             ("python3\0/opt/app/spark.py", Some("spark")),
-            ("node\0/opt/app/server.js\0kafka", Some("kafka")),
+            ("python3\0/opt/app/spark.py\0kafka", Some("spark")),
+            ("node\0/opt/app/kafka.js\0elasticsearch", Some("kafka")),
+            ("ruby\0/opt/app/kafka.rb\0elasticsearch", Some("kafka")),
             ("python3\0/opt/app/sparklesh-report.py", None),
         ] {
             assert_eq!(runtime_service_from_cmdline(cmdline), expected);
@@ -2384,8 +2399,21 @@ const RUNTIME_SERVICE_MARKERS: &[(&str, &str)] = &[
 /// only as a whole consecutive run of name tokens, so `sparklesh` or
 /// `etcdbackup` no longer satisfy `spark`/`etcd`.
 fn runtime_service_from_cmdline(cmdline: &str) -> Option<&'static str> {
-    // Java exposes one entrypoint; retain the existing candidate scan for
-    // other runtimes whose launch contracts differ.
+    // Once the interpreter identifies a script, its arguments belong to
+    // that script. A backend or config name must not override its identity.
+    let program = cmdline.split('\0').next()?;
+    if matches!(
+        program.rsplit('/').next(),
+        Some("python" | "python3" | "node" | "nodejs" | "ruby")
+    ) {
+        let argv: Vec<_> = cmdline.split_terminator('\0').collect();
+        if let Some(script) = interpreter_script(program, &argv).filter(|s| !s.is_empty()) {
+            return match_runtime_service(&[script]);
+        }
+    }
+
+    // Java exposes one entrypoint. Keep the existing scan for Erlang and
+    // for launches with no identified script.
     let mut candidates: Vec<&str> = Vec::new();
     let nonempty: fn(&&str) -> bool = |value| !value.is_empty();
     let mut args = cmdline.split('\0').filter(nonempty);
@@ -2470,6 +2498,10 @@ fn runtime_service_from_cmdline(cmdline: &str) -> Option<&'static str> {
         }
     }
 
+    match_runtime_service(&candidates)
+}
+
+fn match_runtime_service(candidates: &[&str]) -> Option<&'static str> {
     let marker_tokens: Vec<Vec<String>> = RUNTIME_SERVICE_MARKERS
         .iter()
         .map(|(marker, _)| name_tokens(marker))
