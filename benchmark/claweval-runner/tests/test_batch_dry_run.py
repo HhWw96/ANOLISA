@@ -144,3 +144,35 @@ def test_normal_batch_still_validates_configuration(tmp_path: Path) -> None:
         with pytest.raises(RuntimeError, match="configuration reached"):
             main()
     gateway.assert_not_called()
+
+
+@pytest.mark.parametrize("selector", ["file", "string"])
+@pytest.mark.parametrize("preview", [True, False])
+def test_incomplete_exact_selection_stops_before_setup(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], selector: str, preview: bool
+) -> None:
+    root = _tasks(tmp_path)
+    names = ["T001_email", "T002_email", "T003_email"]
+    argv = ["ce-runner", "batch", "--tasks-dir", str(root)]
+    if selector == "file":
+        selection = tmp_path / "tasks.txt"
+        selection.write_text("\n".join(names), encoding="utf-8")
+        argv.extend(["--tasks-file", str(selection)])
+    else:
+        argv.extend(["--tasks-string", ",".join(names)])
+    if preview:
+        argv.append("--dry-run")
+
+    (root / "T002_email" / "task.yaml").unlink()
+    with (
+        patch.object(sys, "argv", argv),
+        patch.object(batch_runner, "require_valid_config") as validate,
+        patch.object(batch_runner, "check_gateway", return_value=None),
+    ):
+        with pytest.raises(SystemExit) as error:
+            main()
+    assert error.value.code == 1
+    validate.assert_not_called()
+    output = capsys.readouterr().out
+    assert "T002_email" in output
+    assert "Dry run:" not in output

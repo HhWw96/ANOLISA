@@ -164,8 +164,8 @@ completion because the runner consumes the final `[DONE]` signal locally.
 | `--trials N` | 1 | Trials per task (for pass@k) |
 | `--timeout N` | 600 | Agent timeout in seconds |
 | `--sandbox-image` | `claw-eval-agent:latest` | Docker image for sandbox |
-| `--tasks-file` | — | File with task IDs (one per line) |
-| `--tasks-string` | — | Comma-separated exact task names (mutually exclusive with --tasks-file) |
+| `--tasks-file` | — | Exact task directory names, one per line. If a directory or `task.yaml` is missing, the batch exits with status 1, even in dry runs. |
+| `--tasks-string` | — | Comma-separated directory names. Same checks as `--tasks-file`. The two options are mutually exclusive. |
 | `--filter` | — | Case-insensitive substring match on task directory name; parent paths are ignored |
 | `--grade-parallel` | min(parallel,2) | Parallel workers for LLM judge grading |
 | `--chunk-size` | 4 | Tasks per chunk (controls peak memory; auto-raised to --parallel) |

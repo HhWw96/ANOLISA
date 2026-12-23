@@ -148,8 +148,8 @@ C 类任务的 `trace_end.user_agent_rounds` 记录实际发给 OpenClaw 的回�
 | `--trials N` | 1 | 每任务试验次数(用于 pass@k) |
 | `--timeout N` | 600 | agent 超时(秒) |
 | `--sandbox-image` | `claw-eval-agent:latest` | sandbox 的 Docker 镜像 |
-| `--tasks-file` | — | 任务 ID 文件(每行一个) |
-| `--tasks-string` | — | 逗号分隔的精确任务名(与 --tasks-file 互斥) |
+| `--tasks-file` | — | 每行一个任务目录名。缺少目录或 `task.yaml` 时以状态码 1 退出，预览时也会检查。 |
+| `--tasks-string` | — | 逗号分隔的任务目录名。检查规则同 `--tasks-file`，两者互斥。 |
 | `--filter` | — | 对任务目录名做不区分大小写的子串匹配；忽略父目录路径 |
 | `--grade-parallel` | min(parallel,2) | LLM 裁判打分的并行 worker 数 |
 | `--chunk-size` | 4 | 每 chunk 的任务数(控制峰值内存;会自动提升到 --parallel) |
