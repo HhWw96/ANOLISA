@@ -1959,11 +1959,8 @@ fn cmdline_names_helper<'a>(args: impl Iterator<Item = &'a str>) -> bool {
                 is_monitoring_helper_name(program.rsplit('/').next().unwrap_or(program))
             });
     }
-    // The kernel rewrites every shebang exec to
-    // `[interpreter, script, ...]`, so a directly executed
-    // `postgres_exporter.sh` and `python3 /opt/kafka_exporter.py` put the
-    // program-to-run in the argument after the interpreter.
-    if let Some(script) = interpreter_script(program, &args) {
+    // A shebang may insert an option between the interpreter and the script.
+    if let Some(script) = interpreter_script(program, args.iter().copied().skip(1)) {
         if is_monitoring_helper_name(script.rsplit('/').next().unwrap_or(script)) {
             return true;
         }
@@ -1991,30 +1988,59 @@ fn is_shell_program(program: &str) -> bool {
     )
 }
 
-/// The script argument of an interpreter command line, when the first argument
-/// after the interpreter names a file rather than an option or an inline
-/// payload.
-///
-/// A shebang exec is rewritten by the kernel to
-/// `[interpreter, (optional arg), script, ...]` (`fs/binfmt_script.c`), for
-/// every interpreter, not only shells. The script is the program being run, so
-/// the collector/tool filters have to look at it: `python3
-/// /opt/kafka_exporter.py` is a collector even though argv[0] is the
-/// interpreter. `-c`/`-m`/`-e` payloads and option values are not script
-/// paths, so a leading `-` answers `None`; the common direct form is covered
-/// without guessing which options take a value.
-fn interpreter_script<'a>(program: &str, args: &[&'a str]) -> Option<&'a str> {
-    let basename = program.rsplit('/').next().unwrap_or(program);
-    let interpreter = is_shell_program(program)
-        || matches!(
-            basename,
-            "python" | "python3" | "node" | "nodejs" | "ruby" | "perl"
-        );
-    if !interpreter {
-        return None;
+fn is_python_program(program: &str) -> bool {
+    matches!(program.rsplit('/').next(), Some("python" | "python3"))
+}
+
+/// Find the script the interpreter runs. Only Python options are decoded.
+/// Other interpreters still require the script immediately after the program.
+fn interpreter_script<'a>(
+    program: &str,
+    mut args: impl Iterator<Item = &'a str>,
+) -> Option<&'a str> {
+    if is_python_program(program) {
+        return python_script(args);
     }
-    let script = *args.get(1)?;
-    (!script.starts_with('-')).then_some(script)
+    let basename = program.rsplit('/').next().unwrap_or(program);
+    if is_shell_program(program) || matches!(basename, "node" | "nodejs" | "ruby" | "perl") {
+        return args.next().filter(|script| !script.starts_with('-'));
+    }
+    None
+}
+
+/// Stop at the first script. Inline code, modules, stdin and unknown options
+/// give us no reliable script path, even when a later argument names a tool.
+fn python_script<'a>(mut args: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    while let Some(arg) = args.next() {
+        match arg {
+            "" | "-" => return None,
+            "--" => return args.next().filter(|s| !s.is_empty() && *s != "-"),
+            "--check-hash-based-pycs" => {
+                args.next()?;
+                continue;
+            }
+            _ => {}
+        }
+        let Some(flags) = arg.strip_prefix('-') else {
+            return Some(arg);
+        };
+        let mut flags = flags.chars();
+        while let Some(flag) = flags.next() {
+            match flag {
+                'W' | 'X' => {
+                    // The rest of this group or the following argument is the value.
+                    if flags.as_str().is_empty() {
+                        args.next()?;
+                    }
+                    break;
+                }
+                'b' | 'B' | 'd' | 'E' | 'i' | 'I' | 'O' | 'P' | 'q' | 'R' | 's' | 'S' | 'u'
+                | 'v' | 'x' => {}
+                _ => return None,
+            }
+        }
+    }
+    None
 }
 
 /// ClickHouse's client-side entry points. The vendor's `clickhouse-client`
@@ -2154,11 +2180,11 @@ fn is_service_tool(pid: &str) -> bool {
 /// Pure core of [`is_service_tool`], assertable against a synthetic command
 /// line the way [`runtime_service_from_cmdline`] is.
 fn cmdline_names_service_tool(cmdline: &str) -> bool {
-    let args: Vec<&str> = cmdline.split('\0').filter(|arg| !arg.is_empty()).collect();
-    let Some(&program) = args.first() else {
+    // Keep empty operands: python3 -W "" script.py still has a script.
+    let mut args = cmdline.split('\0').skip_while(|arg| arg.is_empty());
+    let Some(program) = args.next() else {
         return false;
     };
-    let next = args.get(1).copied();
     if program_names_service_tool(program) {
         return true;
     }
@@ -2168,11 +2194,14 @@ fn cmdline_names_service_tool(cmdline: &str) -> bool {
         // the client-side or companion program the symlink list names, and a
         // host whose only ClickHouse process is one of those is not a database
         // host.
-        return next != Some("server");
+        return args.find(|arg| !arg.is_empty()) != Some("server");
     }
-    // A script is run by an interpreter, and the kernel puts its path in the
-    // first argument after the interpreter for every shebang, not only `sh`.
-    interpreter_script(program, &args).is_some_and(program_names_service_tool)
+    // Preserve the existing empty-argument handling for other interpreters.
+    interpreter_script(
+        program,
+        args.filter(|arg| !arg.is_empty() || is_python_program(program)),
+    )
+    .is_some_and(program_names_service_tool)
 }
 
 /// Whether `program` (an argv[0]) is ClickHouse's multi-call binary, whose name
@@ -5797,6 +5826,57 @@ mod tests {
                 "{daemon:?} is not a service tool"
             );
         }
+    }
+
+    #[test]
+    fn python_options_keep_collectors_and_clients_out_of_services() {
+        for options in [
+            "-u",
+            "-IBu",
+            "-W\0ignore",
+            "-Wignore",
+            "-X\0dev",
+            "-Xdev",
+            "-BuWignore\0-X\0dev",
+            "--check-hash-based-pycs\0default",
+            "--",
+        ] {
+            let collector =
+                format!("/usr/bin/python3\0{options}\0/opt/flink_exporter.py\0--port\x009000");
+            let client = format!("python\0{options}\0/opt/spark-submit.py\0job.py");
+            assert!(cmdline_names_helper(collector.split('\0')), "{options:?}");
+            assert!(cmdline_names_service_tool(&client), "{options:?}");
+        }
+    }
+
+    #[test]
+    fn python_options_do_not_promote_data_to_a_script() {
+        for prefix in [
+            "-u\0-c",
+            "-u\0-m",
+            "-Im",
+            "-c",
+            "-m",
+            "-",
+            "-u\0-",
+            "-W",
+            "-X",
+            "-unknown",
+            "-B\0/opt/service.py",
+            "--\0/opt/service.py",
+            "-W\0\0/opt/service.py",
+        ] {
+            let collector = format!("python3\0{prefix}\0flink_exporter.py");
+            let client = format!("python3\0{prefix}\0spark-submit.py");
+            assert!(!cmdline_names_helper(collector.split('\0')), "{prefix:?}");
+            assert!(!cmdline_names_service_tool(&client), "{prefix:?}");
+        }
+        assert!(cmdline_names_service_tool("python3\0-W\0\0spark-submit.py"));
+        assert!(!cmdline_names_service_tool("node\0-u\0spark-submit.py"));
+        assert!(cmdline_names_service_tool("node\0\0spark-submit.py"));
+        assert!(cmdline_names_helper(
+            "python3\0-W\0\0flink_exporter.py".split('\0')
+        ));
     }
 
     #[test]
