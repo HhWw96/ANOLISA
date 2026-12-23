@@ -80,6 +80,12 @@ class _GradeTimer:
             self.wall_time_s += time.monotonic() - self.submitted
 
 
+def _definition_digest(task: dict[str, Any]) -> str:
+    """Use the parsed task so comments and YAML layout do not affect identity."""
+    definition = yaml.safe_dump(task, sort_keys=True, encoding="utf-8")
+    return hashlib.sha256(definition).hexdigest()
+
+
 def _collect_task_inputs(
     task_dirs: list[str],
 ) -> tuple[list[str], dict[str, str], dict[str, dict[str, object]]]:
@@ -109,11 +115,8 @@ def _collect_task_inputs(
         seen_ids[task_id] = task_yaml
         task_yamls.append(task_yaml)
         directory_map[task_yaml] = directory
-        # Use the mapping we actually selected, independent of its path,
-        # comments and YAML layout. Do not store prompts in the checkpoint.
-        definition = yaml.safe_dump(task, sort_keys=True, encoding="utf-8")
         metadata[task_id] = {
-            "task_yaml_sha256": hashlib.sha256(definition).hexdigest(),
+            "task_yaml_sha256": _definition_digest(task),
             "task_name": task.get("task_name", "") or "",
             "difficulty": task.get("difficulty", "") or "",
         }
@@ -327,6 +330,16 @@ def _run_batch(
 
     ordered_task_ids = list(task_meta.keys())
     yaml_to_task_id = dict(zip(task_yamls_unique, ordered_task_ids))
+
+    def _selected_task(task_yaml: str) -> dict[str, Any]:
+        task_id = yaml_to_task_id[task_yaml]
+        task = load_task_yaml(task_yaml)
+        if _definition_digest(task) != task_meta[task_id]["task_yaml_sha256"]:
+            raise ValueError(
+                f"Task definition changed for {task_id} during the batch. "
+                "Restore the original task.yaml or start a new batch."
+            )
+        return task
 
     if resume_dir:
         _reserve_trace_dir(resume_dir, lifetime)
@@ -650,8 +663,7 @@ def _run_batch(
 
     def _execute_one(task_yaml, task_dir, trial, task_slots):
         """Execute a single task run (agent phase). Runs in thread pool."""
-        task = load_task_yaml(task_yaml)
-        task_id = task["task_id"]
+        task_id = yaml_to_task_id[task_yaml]
 
         # Skip tasks whose declared sandbox_files are missing on disk: running
         # them would only burn time and produce a misleading low score.
@@ -670,6 +682,7 @@ def _run_batch(
         saved_session = None
 
         try:
+            task = _selected_task(task_yaml)
             # Services are already running and may hold a previous trial's actions.
             reset_services_with_offset(task_yaml, port_offset, require_success=True)
 
@@ -740,7 +753,7 @@ def _run_batch(
                 inject_sandbox_files(runner, handle, task_def, task_dir, grader=True)
 
                 # Collect env_snapshot from sandbox container + host local grader files
-                task_data = load_task_yaml(task_yaml)
+                task_data = _selected_task(task_yaml)
                 env_snapshot = collect_env_snapshot(slot["sandbox_url"], task_data)
                 attach_local_grader_files(env_snapshot, task_def, task_dir)
 
@@ -824,6 +837,21 @@ def _run_batch(
     _sweep_thread = threading.Thread(
         target=_orphan_sweep_loop, name="orphan-sweep", daemon=True)
 
+    def _grade_selected(
+        timer: _GradeTimer,
+        task_id: str,
+        session_file: str,
+        task_yaml: str,
+        *args: Any,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        # A grade may sit in the pool while other trials run. Check both
+        # sides of the grader's own read before its result can be retained.
+        _selected_task(task_yaml)
+        result = timer.run(task_id, session_file, task_yaml, *args, **kwargs)
+        _selected_task(task_yaml)
+        return result
+
     def _run_chunk(chunk_idx: int, exec_pool: ThreadPoolExecutor) -> None:
         nonlocal finished_count
         chunk_start = chunk_idx * chunk_size
@@ -831,6 +859,15 @@ def _run_batch(
         chunk_tasks = pending_task_yamls[chunk_start:chunk_end]
 
         log(f"[chunk {chunk_idx + 1}/{n_chunks}] Setting up tasks {chunk_start + 1}-{chunk_end}...")
+
+        # A later chunk may have waited hours. Stop before registering
+        # changed workers and let emergency cleanup save completed grades.
+        try:
+            for task_yaml in chunk_tasks:
+                _selected_task(task_yaml)
+        except (OSError, ValueError, yaml.YAMLError) as error:
+            log(f"[ERROR] Invalid batch task inputs: {error}")
+            sys.exit(1)
 
         # ── Phase 1: Setup this chunk ─────────────────────────────────────
         setup_info = setup_parallel_workers(
@@ -877,9 +914,8 @@ def _run_batch(
 
         for tyaml in chunk_tasks:
             task_dir = task_yaml_map[tyaml]
-            task = load_task_yaml(tyaml)
-            task_id = task["task_id"]
-            trial_numbers = pending_trials_by_task.get(task_id, list(range(1, trials + 1)))
+            task_id = yaml_to_task_id[tyaml]
+            trial_numbers = pending_trials_by_task[task_id]
             mode_tag = " [with-files]" if is_sandbox_task(tyaml) else " [empty]"
             log(f"  >> Submitting {task_id}{mode_tag} ({len(trial_numbers)} trial{'s' if len(trial_numbers) > 1 else ''})")
 
@@ -937,9 +973,15 @@ def _run_batch(
 
                 timer = _GradeTimer(exec_wt, time.monotonic())
                 gfut = grade_pool.submit(
-                    timer.run, task_id, session_file,
-                    task_yaml, trace_dir, judge_config,
-                    exec_result.get("env_snapshot_path"), sid,
+                    _grade_selected,
+                    timer,
+                    task_id,
+                    session_file,
+                    task_yaml,
+                    trace_dir,
+                    judge_config,
+                    exec_result.get("env_snapshot_path"),
+                    sid,
                     mock_port_offset=_port_offset,
                     audit_data_path=exec_result.get("audit_data_path"),
                     dialogue=exec_result.get("dialogue"),

@@ -295,6 +295,13 @@ claw-eval/traces/openclaw_<YY-MM-DD-HH-MM>-<unique-suffix>/
 └── batch_summary.json     # Aggregate summary
 ```
 
+Keep each selected `task.yaml` unchanged until the batch finishes. If the
+runner detects an edit before setting up a chunk, it stops and saves
+completed work. A change detected during execution or grading marks the
+affected trial as an error. Restore the original definition and resume
+with `--retry-failed` to rerun affected trials. These checks compare parsed
+definitions at stage boundaries. They do not lock the files.
+
 Before reusing a trial, the runner compares the selected `task.yaml` with
 the SHA-256 digest of its parsed YAML in `batch_checkpoint.json`. Moving a
 task or changing comments is fine. If the definition changed, restore it or

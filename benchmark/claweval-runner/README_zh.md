@@ -260,6 +260,11 @@ claw-eval/traces/openclaw_<YY-MM-DD-HH-MM>-<unique-suffix>/
 └── batch_summary.json     # 聚合汇总
 ```
 
+批量评测结束前，请保持已选任务的 `task.yaml` 不变。若在分块启动前发现
+任务定义变化，运行器会停止并保存已完成的结果。若在执行或评分时发现
+变化，受影响的试验会记为错误。请恢复原定义，再用 `--retry-failed` 续跑。
+运行器在各阶段交接时比对解析后的定义，不锁定文件。
+
 复用试验前，运行器会将当前 `task.yaml` 解析后的 SHA-256 摘要与
 `batch_checkpoint.json` 中的记录比对。可以移动任务或修改注释。若任务定义
 已变更，请恢复原定义或新建批次。`--retry-failed` 保留的成功试验也要通过

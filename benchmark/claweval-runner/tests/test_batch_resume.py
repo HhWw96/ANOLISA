@@ -1579,3 +1579,86 @@ def test_changed_definition_can_replace_discarded_errors_only(tmp_path):
         batch_resume.load_resume_state(
             tmp_path, ["T001"], 2, task_meta=changed, retry_failed=True
         )
+
+
+@pytest.mark.parametrize(
+    "stage", ["queued_id", "queued_prompt", "agent", "grade", "comment"]
+)
+def test_batch_keeps_selected_definitions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    tasks = tmp_path / "tasks"
+    a = _make_task_dir(tasks, "first", "A001")
+    b = _make_task_dir(tasks, "second", "B002")
+    manifest = b / "task.yaml"
+    original = manifest.read_text(encoding="utf-8")
+    _, _, metadata = batch_runner._collect_task_inputs([str(a), str(b)])
+    out = tmp_path / "run"
+    out.mkdir()
+    setup: list[list[str]] = []
+    _patch_batch_env(
+        monkeypatch,
+        executed_calls=[],
+        setup_chunks=setup,
+        gateway_calls=[],
+        score_by_call={("A001", 1): {"passed": False, "task_score": 0.25}},
+    )
+    monkeypatch.setattr(batch_runner, "make_trace_dir", lambda _: str(out))
+    monkeypatch.setattr(
+        "ce_runner._common._agent_sessions_dir", lambda _: str(tmp_path / "unused")
+    )
+
+    def edit() -> None:
+        changed = original + "prompt: {text: replacement}\n"
+        if stage == "queued_id":
+            changed = original.replace("task_id: B002", "task_id: A001")
+        elif stage == "comment":
+            changed = "# new comment\n" + original
+        manifest.write_text(changed, encoding="utf-8")
+
+    hook = {
+        "agent": "run_agent",
+        "grade": "convert_and_grade_sandbox",
+    }.get(stage, "cleanup_parallel_workers")
+    previous = getattr(batch_runner, hook)
+
+    def change_during_batch(*args: Any, **kwargs: Any) -> Any:
+        if (hook == "cleanup_parallel_workers" and len(setup) == 1) or (
+            hook != "cleanup_parallel_workers" and len(setup) == 2
+        ):
+            edit()
+        return previous(*args, **kwargs)
+
+    monkeypatch.setattr(batch_runner, hook, change_during_batch)
+
+    def run() -> None:
+        batch_runner.run_batch(
+            _make_batch_args(tasks, trials=1),
+            lambda _: {"model": "judge", "base_url": "offline"},
+            lambda _: {"model_id": "model", "base_url": "offline"},
+            lambda _: {},
+            run_task.discover_tasks,
+        )
+
+    if stage.startswith("queued"):
+        with pytest.raises(SystemExit) as exc:
+            run()
+        assert exc.value.code == 1
+        assert setup == [["first"]]
+    else:
+        run()
+    manifest.write_text(original, encoding="utf-8")
+    kept, pending = batch_resume.load_resume_state(
+        out, ["A001", "B002"], 1, retry_failed=True, task_meta=metadata
+    )
+    scores = {e["task_id"]: e["trial"]["task_score"] for e in kept}
+    expected = {"A001": 0.25}
+    if stage == "comment":
+        expected["B002"] = 0.9
+    assert scores == expected
+    assert pending == {"A001": [], "B002": [] if stage == "comment" else [1]}
+    if stage in ("agent", "grade"):
+        results = json.loads((out / "batch_results.json").read_text(encoding="utf-8"))
+        failure = next(t for t in results if t["task_id"] == "B002")["trials"][0]
+        assert "definition" in failure["error"].lower()
+        assert not failure["passed"] and Path(failure["session_archive_file"]).is_file()
