@@ -6237,21 +6237,22 @@ fn device_on_a_rotational_disk(
 /// itself, one of its partitions, or a mapper node recorded in its `holders`
 /// directory.
 ///
-/// A whole device or one of its partitions: nothing after the disk name
-/// (`/dev/sdb`), or a partition suffix (`2`, and `p2` as nvme/mmcblk write
-/// it). A bare prefix match would attribute `/dev/sdaa2` to a disk named `sda`
-/// and `/dev/sdb2bak` to `sdb`, and quietly drop the advice for the disk the
-/// area is really on.
+/// Linux inserts a 'p' before the partition number only for disk names
+/// ending in a digit (block/partitions/core.c, add_partition). In sdap1,
+/// the 'p' belongs to the disk sdap. Likewise md10 is a separate array.
 fn disk_backs_the_device(disk: &DiskInfo, name: &[u8]) -> bool {
-    disk.holders.iter().any(|holder| holder.as_bytes() == name)
-        || name.strip_prefix(disk.name.as_bytes()).is_some_and(|rest| {
-            rest.is_empty()
-                || rest
-                    .strip_prefix(b"p")
-                    .unwrap_or(rest)
-                    .iter()
-                    .all(|byte| byte.is_ascii_digit())
-        })
+    let base = disk.name.as_bytes();
+    if name == base || disk.holders.iter().any(|holder| holder.as_bytes() == name) {
+        return true;
+    }
+
+    let suffix = name.strip_prefix(base);
+    let number = if base.last().is_some_and(u8::is_ascii_digit) {
+        suffix.and_then(|s| s.strip_prefix(b"p"))
+    } else {
+        suffix
+    };
+    number.is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit))
 }
 
 /// Whether the file at `area` lives on a rotational disk: the file's `st_dev`
@@ -20567,6 +20568,24 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn swap_partition_separator_depends_on_the_disk_name() {
+        let mut disk = make_test_info().disks.remove(0);
+        disk.holders = vec!["dm-7".to_string()];
+        disk.name = "sda".to_string();
+        assert!(disk_backs_the_device(&disk, b"sda"));
+        assert!(disk_backs_the_device(&disk, b"sda12"));
+        assert!(disk_backs_the_device(&disk, b"dm-7"));
+        assert!(!disk_backs_the_device(&disk, b"sdap"));
+        assert!(!disk_backs_the_device(&disk, b"sdap1"));
+
+        disk.name = "md1".to_string();
+        assert!(disk_backs_the_device(&disk, b"md1"));
+        assert!(disk_backs_the_device(&disk, b"md1p2"));
+        assert!(!disk_backs_the_device(&disk, b"md1p"));
+        assert!(!disk_backs_the_device(&disk, b"md10"));
     }
 
     /// The usual LVM layout puts the physical volume on a partition, so the
