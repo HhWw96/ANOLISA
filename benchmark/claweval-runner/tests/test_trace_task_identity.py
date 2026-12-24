@@ -104,6 +104,46 @@ def test_batch_ignores_unchanged_files_and_accepts_rewrites(
     }
 
 
+def test_single_trace_without_pyyaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    task = tmp_path / "T001"
+    task.mkdir()
+    (task / "task.yaml").write_text("task_id: T001\n", encoding="utf-8")
+    assert run_task_compare._trace_task_id(task) == "T001"
+    assert "PyYAML" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("backend", ["native", "ce_runner"])
+@pytest.mark.parametrize("emit", ["declared", "directory", "neither"])
+def test_single_trace_uses_declared_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, emit: str
+) -> None:
+    monkeypatch.setattr(run_task_compare, "CLAW_EVAL_DIR", tmp_path)
+    task = tmp_path / "tasks" / "local_copy"
+    task.mkdir(parents=True)
+    (task / "task.yaml").write_text("task_id: 'T001_查找_[a]'\n", encoding="utf-8")
+    run = tmp_path / "traces" / "run"
+    run.mkdir(parents=True)
+    old = run / "T001_查找_[a]_00000001.jsonl"
+    old.touch()
+    fresh = run / "T001_查找_[a]_00000002.jsonl"
+    unrelated = run / "local_copy_00000003.jsonl"
+
+    def produce(cmd: list[str], cwd: str) -> subprocess.CompletedProcess:
+        assert str(task) in cmd
+        if emit == "declared":
+            fresh.touch()
+        elif emit == "directory":
+            unrelated.touch()
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", produce)
+    compare = getattr(run_task_compare, f"run_{backend}")
+    assert compare(task) == (fresh if emit == "declared" else None)
+
+
 @pytest.mark.parametrize("mode", ["native", "ce-runner"])
 def test_single_mode_requires_a_fresh_trace_from_only_that_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
