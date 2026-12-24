@@ -6173,20 +6173,47 @@ fn swap_on_a_rotational_disk_at(
         return false;
     };
     content.split(|&byte| byte == b'\n').skip(1).any(|line| {
-        let Some(area) = line.split(|byte: &u8| byte.is_ascii_whitespace()).next() else {
-            return false;
-        };
+        let area = swap_area_path(line);
         match area.strip_prefix(b"/dev/") {
             Some(name) => device_on_a_rotational_disk(info, name, sys_class_block, STACK_DEPTH)
                 .unwrap_or(false),
             None => swap_file_on_a_rotational_disk(
                 info,
-                Path::new(OsStr::from_bytes(area)),
+                Path::new(OsStr::from_bytes(&area)),
                 sys_dev_block,
                 sys_class_block,
             ),
         }
     })
+}
+
+/// Read the filename column emitted by Linux swap_show (mm/swapfile.c).
+/// Split before decoding: spaces and tabs separate fields, while carriage
+/// returns and form feeds can be literal filename bytes. Decode only the
+/// four escapes produced by mangle_path, once, without a UTF-8 round trip.
+fn swap_area_path(line: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    use std::borrow::Cow;
+
+    let mut field = line
+        .split(|&b| matches!(b, b' ' | b'\t'))
+        .next()
+        .unwrap_or_default();
+    if !field.contains(&b'\\') {
+        return Cow::Borrowed(field);
+    }
+    let mut path = Vec::with_capacity(field.len());
+    while !field.is_empty() {
+        let (byte, rest) = match field {
+            [b'\\', b'0', b'4', b'0', rest @ ..] => (b' ', rest),
+            [b'\\', b'0', b'1', b'1', rest @ ..] => (b'\t', rest),
+            [b'\\', b'0', b'1', b'2', rest @ ..] => (b'\n', rest),
+            [b'\\', b'1', b'3', b'4', rest @ ..] => (b'\\', rest),
+            _ => (field[0], &field[1..]),
+        };
+        path.push(byte);
+        field = rest;
+    }
+    Cow::Owned(path)
 }
 
 /// How many stacked devices [`device_on_a_rotational_disk`] follows below a swap
@@ -20565,6 +20592,30 @@ mod tests {
             !gate(&on_hdd),
             "an area whose file is gone keeps today's advice"
         );
+
+        // Reuse the same device number for paths as swap_show prints them.
+        // A literal "\040" in the filename must survive one decoding pass.
+        for (actual, printed) in [
+            (b"page file".as_slice(), br"page\040file".as_slice()),
+            (b"a\tb\nc", br"a\011b\012c"),
+            (br"swap\040", br"swap\134040"),
+            (b"\xff \r\x0c", b"\xff\\040\r\x0c"),
+        ] {
+            let path = dir.join(OsStr::from_bytes(actual));
+            std::fs::write(&path, b"swap").unwrap();
+            let row = [
+                b"Filename Type Size Used Priority\n".as_slice(),
+                dir.as_os_str().as_bytes(),
+                b"/",
+                printed,
+                b" file 4096 0 -2\n",
+            ]
+            .concat();
+            std::fs::write(&swaps, row).unwrap();
+            assert!(gate(&on_hdd), "lost rotational swap file {path:?}");
+            assert!(!gate(&on_a_partition));
+            std::fs::remove_file(path).unwrap();
+        }
 
         std::fs::remove_dir_all(&dir).ok();
     }
