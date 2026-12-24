@@ -23,6 +23,7 @@ import os
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +32,8 @@ CHECKPOINT_FILENAME = "batch_checkpoint.json"
 SEARCH_WARNING = "SERP_DEV_KEY not set — web_search returns empty results"
 
 
-def _default_pass_at_k(n: int, c: int, k: int) -> float:
-    """Unbiased pass@k estimator matching batch_runner.pass_at_k."""
+def pass_at_k(n: int, c: int, k: int) -> float:
+    """Unbiased pass@k estimator."""
     if n - c < k:
         return 1.0
     return 1.0 - math.comb(n - c, k) / math.comb(n, k)
@@ -414,45 +415,78 @@ def load_resume_state(
     return retained_entries, pending_trials_by_task
 
 
-def _build_incremental_results(
+@dataclass
+class BatchScores:
+    """Keep summary counters separate from the public per-task records."""
+
+    tasks: dict[str, dict[str, Any]]
+    pass_counts: dict[str, int]
+    avg_score: float
+    finished_tasks: int
+    errored: int
+    tasks_with_pass: int
+    all_passed: int
+
+
+def aggregate_trials(
     entries: list[dict[str, Any]],
     *,
     task_meta: Mapping[str, Mapping[str, Any]],
-    pass_at_k_fn: Callable[[int, int, int], float],
-) -> list[dict[str, Any]]:
+    pass_at_k_fn: Callable[[int, int, int], float] = pass_at_k,
+) -> BatchScores:
+    """Score trials in first-seen task order for both checkpoints and final reports."""
     grouped: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
-        grouped.setdefault(entry["task_id"], []).append(copy.deepcopy(entry["trial"]))
+        # Only reorder these new lists. The trials are read-only and the
+        # checkpoint writer already owns a private snapshot.
+        grouped.setdefault(entry["task_id"], []).append(entry["trial"])
 
-    results_payload: list[dict[str, Any]] = []
-    for tid, trials_list in grouped.items():
-        trials_list.sort(key=lambda t: t.get("trial", 0))
-        n = len(trials_list)
-        errors = [t for t in trials_list if t.get("error")]
-        valid = [t for t in trials_list if not t.get("error")]
-        c = sum(1 for t in valid if t.get("passed"))
-        # Match final reports, which apply the threshold to the published score.
-        avg_score = (
-            round(sum(t.get("task_score", 0.0) for t in valid) / len(valid), 4)
-            if valid else 0.0
-        )
-        results_payload.append({
+    tasks = {}
+    pass_counts = {}
+    score_sum = 0.0
+    finished = errored = any_pass = all_pass = 0
+
+    for tid, trials in grouped.items():
+        trials.sort(key=lambda trial: trial.get("trial", 0))
+        valid = [trial for trial in trials if not trial.get("error")]
+        n = len(trials)
+        passes = sum(1 for trial in valid if trial.get("passed"))
+        pass_counts[tid] = passes
+        if passes:
+            any_pass += 1
+        if passes == n:
+            all_pass += 1
+        if len(valid) != n:
+            errored += 1
+
+        # Classify the displayed score, but average unrounded means across tasks.
+        average = 0.0
+        if valid:
+            mean = sum(trial.get("task_score", 0.0) for trial in valid) / len(valid)
+            score_sum += mean
+            finished += 1
+            average = round(mean, 4)
+        meta = task_meta.get(tid, {})
+        tasks[tid] = {
             "task_id": tid,
-            "task_name": task_meta.get(tid, {}).get("task_name", ""),
-            "difficulty": task_meta.get(tid, {}).get("difficulty", ""),
-            "trials": trials_list,
-            "error": (
-                errors[0].get("error", "all trials errored")
-                if (errors and not valid)
-                else None
-            ),
-            "avg_score": avg_score,
-            "pass_at_1": pass_at_k_fn(n, c, 1) if n > 0 else 0.0,
-            "pass_hat_k": (c / n) ** n if n > 0 else 0.0,
-            "avg_passed": avg_score >= 0.75,
-        })
-
-    return results_payload
+            "task_name": meta.get("task_name", ""),
+            "difficulty": meta.get("difficulty", ""),
+            "trials": trials,
+            "error": None if valid else trials[0]["error"],
+            "avg_score": average,
+            "pass_at_1": pass_at_k_fn(n, passes, 1),
+            "pass_hat_k": (passes / n) ** n,
+            "avg_passed": average >= 0.75,
+        }
+    return BatchScores(
+        tasks=tasks,
+        pass_counts=pass_counts,
+        avg_score=score_sum / finished if finished else 0.0,
+        finished_tasks=finished,
+        errored=errored,
+        tasks_with_pass=any_pass,
+        all_passed=all_pass,
+    )
 
 
 def _build_session_map(entries: list[dict[str, Any]], trace_dir: str) -> dict[str, Any]:
@@ -510,7 +544,7 @@ def write_batch_checkpoint(
         }
         for item in list(batch_results)
     ]
-    estimator = pass_at_k_fn or _default_pass_at_k
+    estimator = pass_at_k_fn or pass_at_k
 
     checkpoint_payload = {
         "schema_version": CHECKPOINT_SCHEMA_VERSION,
@@ -533,11 +567,8 @@ def write_batch_checkpoint(
     atomic_write_json(checkpoint_path, checkpoint_payload)
 
     if final_results is None:
-        final_results = _build_incremental_results(
-            snapshot,
-            task_meta=task_meta,
-            pass_at_k_fn=estimator,
-        )
+        scores = aggregate_trials(snapshot, task_meta=task_meta, pass_at_k_fn=estimator)
+        final_results = list(scores.tasks.values())
     # Build both incremental and final notes from the same retained trials.
     warned_ids = {e["task_id"] for e in snapshot if e["web_real_warned"]}
     results = []
