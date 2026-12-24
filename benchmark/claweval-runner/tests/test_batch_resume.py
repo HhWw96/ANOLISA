@@ -875,6 +875,70 @@ def test_run_batch_retry_failed_reruns_only_errored_trial_in_multi_trial_batch(
     assert results[0]["error"] is None
 
 
+@pytest.mark.parametrize("step", [-60, 0, 3600])
+@pytest.mark.parametrize("outcome", ["graded", "no_session", "exception"])
+def test_trial_elapsed_clock_survives_adjustments(
+    tmp_path, monkeypatch, capsys, step, outcome
+):
+    tasks = tmp_path / "tasks"
+    _make_task_dir(tasks, "T001", "T001")
+    trace = tmp_path / "trace"
+    trace.mkdir()
+    setups = []
+    _patch_batch_env(
+        monkeypatch,
+        executed_calls=[],
+        setup_chunks=setups,
+        gateway_calls=[],
+        score_by_call={},
+    )
+    monkeypatch.setattr(batch_runner, "make_trace_dir", lambda _: str(trace))
+    monkeypatch.setattr(
+        "ce_runner._common._agent_sessions_dir", lambda _: str(tmp_path / "idle")
+    )
+    monkeypatch.setattr(batch_runner, "last_agent_error", lambda: "no session")
+    elapsed = 0
+    clock = types.SimpleNamespace(
+        time=lambda: 1_800_000_000 + elapsed + (step if elapsed else 0),
+        monotonic=lambda: elapsed,
+        sleep=lambda _: None,
+    )
+    monkeypatch.setattr(batch_runner, "time", clock)
+    agent = batch_runner.run_agent
+
+    def execute(*args, **kwargs):
+        nonlocal elapsed
+        elapsed += 3
+        if outcome == "no_session":
+            return None
+        if outcome == "exception":
+            raise RuntimeError("agent stopped")
+        return agent(*args, **kwargs)
+
+    monkeypatch.setattr(batch_runner, "run_agent", execute)
+
+    def run(resume=None):
+        batch_runner.run_batch(
+            _make_batch_args(tasks, resume_from=resume),
+            lambda _: {"model": "m", "base_url": "unused"},
+            lambda _: {"model_id": "m", "base_url": "unused"},
+            lambda _: {},
+            run_task.discover_tasks,
+        )
+
+    run()
+    checkpoint = json.loads(
+        (trace / batch_resume.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
+    )
+    trial = checkpoint["entries"][0]["trial"]
+    assert trial["wall_time_s"] == 3
+    assert bool(trial["error"]) == (outcome != "graded")
+    if outcome == "graded":
+        assert "elapsed 3s" in capsys.readouterr().out
+    run(str(trace))
+    assert setups == [["T001"]]
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

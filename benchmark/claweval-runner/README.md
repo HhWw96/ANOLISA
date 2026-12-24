@@ -342,6 +342,11 @@ those results, including valid zeros. Add `--retry-failed` to retry grader
 errors along with unfinished trials. This requires orderly shutdown and
 a successful checkpoint write.
 
+Batch progress and trial durations use a monotonic clock. Correcting the
+system clock during execution leaves `wall_time_s` unchanged. If an older
+checkpoint already contains a negative duration for a retained trial,
+start a new batch. Resume still rejects that value.
+
 The runner reports `BATCH COMPLETE` after publishing the final checkpoint,
 results, session map and summary. Each JSON file is replaced atomically in
 UTF-8. This applies to individual files. A failed save can leave them at
