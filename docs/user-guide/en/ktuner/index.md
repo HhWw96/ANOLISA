@@ -139,6 +139,8 @@ retires the entries that landed, keeps the rest for a retry and exits `1`, and o
 name the ledger does not record refuses the whole command before anything is written
 (`2`), the same command error a single parameter gets.
 
+For database and cache workloads, KTuner recommends lowering `vm.vfs_cache_pressure` when it exceeds 60% of `vm.vfs_cache_pressure_denom`. The target is half the denominator, rounded down. With a denominator of 1000, a value of 600 needs no change and 601 gets a target of 500. Kernels without this setting use 100. KTuner skips this advice if the denominator exists but cannot be read or is invalid.
+
 `check --only <param>` (repeatable) reports only the named recommendations and
 `check --exclude <param>` (repeatable) reports everything but them. The names
 resolve exactly as `fix`/`why` resolve them, and the selection applies after

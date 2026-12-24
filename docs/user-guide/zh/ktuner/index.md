@@ -123,6 +123,8 @@ sudo ktuner rollback --list --category net   # 预览同一集合
 只恢复了一部分的批退役已落地的条目、保留其余以便重试并退出 `1`，而任一名字不在账本里就在
 动任何东西之前拒绝整条命令（`2`），与单参数版本同一条命令错误。
 
+在数据库和缓存场景下，只有 `vm.vfs_cache_pressure` 超过 `vm.vfs_cache_pressure_denom` 的 60% 时，KTuner 才建议把它降到分母的一半，向下取整。分母为 1000 时，600 无需调整，601 的建议值为 500。旧内核没有分母参数时按 100 计算。分母存在但无法读取或数值无效时，跳过这项建议。
+
 `check --only <param>`（可重复）只报告点名的建议，`check --exclude <param>`
 （可重复）报告其余全部。名字的解析与 `fix`/`why` 完全一致，选择在
 `--category`/`--conservative` 过滤之后生效。未命中范围内任何建议的名字不是

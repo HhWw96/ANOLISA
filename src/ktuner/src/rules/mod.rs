@@ -2322,7 +2322,20 @@ fn eval_zone_reclaim_mode(info: &SystemInfo, recs: &mut Vec<Recommendation>) -> 
 }
 
 fn eval_vfs_cache_pressure(info: &SystemInfo, recs: &mut Vec<Recommendation>) -> usize {
-    let path = "/proc/sys/vm/vfs_cache_pressure";
+    eval_vfs_cache_pressure_at(
+        info,
+        recs,
+        "/proc/sys/vm/vfs_cache_pressure",
+        "/proc/sys/vm/vfs_cache_pressure_denom",
+    )
+}
+
+fn eval_vfs_cache_pressure_at(
+    info: &SystemInfo,
+    recs: &mut Vec<Recommendation>,
+    path: &str,
+    denom_path: &str,
+) -> usize {
     if !info.param_exists(path) {
         return 1;
     }
@@ -2371,11 +2384,23 @@ fn eval_vfs_cache_pressure(info: &SystemInfo, recs: &mut Vec<Recommendation>) ->
         return 1;
     }
     let current = read_sysctl_u64(path);
-    if current > 60 {
+    // Linux vfs_pressure_ratio() uses two int sysctls. Only kernels without
+    // the denominator knob have an implicit scale of 100. A failed read
+    // must not turn a custom scale into the default.
+    let denom = match std::fs::read_to_string(denom_path) {
+        Ok(raw) => match raw.trim().parse::<i32>() {
+            Ok(n) if n >= 100 => n as u64,
+            _ => return 1,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 100,
+        Err(_) => return 1,
+    };
+    // Compare with 60% before rounding the target down to half the scale.
+    if current > denom * 3 / 5 {
         recs.push(Recommendation {
             param: "vm.vfs_cache_pressure".to_string(),
             current_value: current.to_string(),
-            recommended_value: "50".to_string(),
+            recommended_value: (denom / 2).to_string(),
             reason: "数据库/缓存场景降低 VFS 缓存回收压力，保留更多 dentry/inode 缓存减少查找开销"
                 .to_string(),
             confidence: Confidence::Medium,
@@ -14319,6 +14344,59 @@ mod tests {
         );
     }
 
+    fn vfs_advice(info: &SystemInfo, pressure: &str, denom: Option<&str>) -> Vec<Recommendation> {
+        let dir = std::env::temp_dir().join(format!(
+            "ktuner_vfs_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("vfs_cache_pressure");
+        let scale = dir.join("vfs_cache_pressure_denom");
+        std::fs::write(&path, pressure).unwrap();
+        if let Some(value) = denom {
+            std::fs::write(&scale, value).unwrap();
+        }
+        let mut recs = Vec::new();
+        let checked = eval_vfs_cache_pressure_at(
+            info,
+            &mut recs,
+            path.to_str().unwrap(),
+            scale.to_str().unwrap(),
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(checked, 1);
+        recs
+    }
+
+    #[test]
+    fn vfs_cache_pressure_uses_the_kernel_scale() {
+        let info = make_test_info();
+        for (current, denom, expected) in [
+            ("100", None, Some("50")),
+            ("60", None, None),
+            ("100", Some("100"), Some("50")),
+            ("50", Some("100"), None),
+            ("500", Some("1000"), None),
+            ("600", Some("1000"), None),
+            ("601", Some("1000\n"), Some("500")),
+            ("61", Some("101"), Some("50")),
+            ("2147483647", Some("2147483647"), Some("1073741823")),
+            ("100", Some("99"), None),
+            ("100", Some("invalid"), None),
+        ] {
+            let recs = vfs_advice(&info, current, denom);
+            assert_eq!(
+                recs.first().map(|r| r.recommended_value.as_str()),
+                expected,
+                "{current} with denominator {denom:?}"
+            );
+            if let Some(rec) = recs.first() {
+                assert_eq!(rec.current_value, current);
+            }
+        }
+    }
+
     #[test]
     fn test_vfs_cache_pressure_covers_the_whole_service_gate() {
         // The whole gate list, not only the names a fix touched: the gate
@@ -14357,7 +14435,7 @@ mod tests {
             info.processes = vec![ProcessInfo {
                 name: name.to_string(),
             }];
-            let recs = evaluate(&info).unwrap().recommendations;
+            let recs = vfs_advice(&info, "100", None);
             let rec = recs
                 .iter()
                 .find(|r| r.param == "vm.vfs_cache_pressure")
@@ -14368,7 +14446,7 @@ mod tests {
         info.processes = vec![ProcessInfo {
             name: "make".to_string(),
         }];
-        let recs = evaluate(&info).unwrap().recommendations;
+        let recs = vfs_advice(&info, "100", None);
         assert!(
             recs.iter().all(|r| r.param != "vm.vfs_cache_pressure"),
             "a build job is not a database or cache"
