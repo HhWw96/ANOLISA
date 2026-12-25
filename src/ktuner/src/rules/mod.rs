@@ -2000,17 +2000,16 @@ fn eval_nf_conntrack_max(info: &SystemInfo, recs: &mut Vec<Recommendation>) -> u
     if !info.has_conntrack() {
         return 1;
     }
-    let path = if info.param_exists("/proc/sys/net/netfilter/nf_conntrack_max") {
-        "/proc/sys/net/netfilter/nf_conntrack_max"
-    } else {
-        "/proc/sys/net/nf_conntrack_max"
-    };
-    eval_nf_conntrack_max_at(info, recs, path)
+    eval_nf_conntrack_max_at(
+        info,
+        recs,
+        "/proc/sys/net/netfilter/nf_conntrack_max",
+        "/proc/sys/net/nf_conntrack_max",
+    )
 }
 
-/// Path-injectable form of [`eval_nf_conntrack_max`] (the `eval_*_at` idiom)
-/// so the read is assertable against synthetic files; the conntrack gate and
-/// the path choice stay in the caller.
+/// Select the sysctl key with its file so the writability check and any
+/// subsequent write resolve to the same location as the read.
 ///
 /// The rule fires below a floor, and [`read_sysctl_u64`] maps an unreadable or
 /// unparseable file to 0, which is below every floor. Only a value the reader
@@ -2020,8 +2019,14 @@ fn eval_nf_conntrack_max(info: &SystemInfo, recs: &mut Vec<Recommendation>) -> u
 fn eval_nf_conntrack_max_at(
     info: &SystemInfo,
     recs: &mut Vec<Recommendation>,
-    path: &str,
+    netfilter: &str,
+    legacy: &str,
 ) -> usize {
+    let (path, param) = if info.param_exists(netfilter) {
+        (netfilter, "net.netfilter.nf_conntrack_max")
+    } else {
+        (legacy, "net.nf_conntrack_max")
+    };
     let Some(current) = read_switch(path) else {
         return 1;
     };
@@ -2034,7 +2039,7 @@ fn eval_nf_conntrack_max_at(
     };
     if current < recommended {
         recs.push(Recommendation {
-            param: "net.netfilter.nf_conntrack_max".to_string(),
+            param: param.to_string(),
             current_value: current.to_string(),
             recommended_value: recommended.to_string(),
             reason: format!(
@@ -16388,19 +16393,60 @@ mod tests {
     }
 
     #[test]
+    fn nf_conntrack_max_keeps_the_key_of_the_selected_file() {
+        let (zero, low, [bad, _, _, missing]) = zero_switch_paths("conntrack_paths", b"65536\n");
+        let mut info = make_test_info();
+        info.memory_total_gb = 16;
+        let advice = |netfilter: &std::path::Path, legacy: &std::path::Path| {
+            let mut recs = Vec::new();
+            eval_nf_conntrack_max_at(
+                &info,
+                &mut recs,
+                netfilter.to_str().unwrap(),
+                legacy.to_str().unwrap(),
+            );
+            recs
+        };
+
+        let fallback = advice(&missing, &low);
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].current_value, "65536");
+        assert_eq!(
+            crate::tuner::param_to_path(&fallback[0].param),
+            "/proc/sys/net/nf_conntrack_max"
+        );
+
+        let both = advice(&low, &zero);
+        assert_eq!(both.len(), 1);
+        assert_eq!(both[0].current_value, "65536");
+        assert_eq!(
+            crate::tuner::param_to_path(&both[0].param),
+            "/proc/sys/net/netfilter/nf_conntrack_max"
+        );
+        // Malformed data at the preferred path must not trigger a second lookup.
+        assert!(advice(&bad, &low).is_empty());
+    }
+
+    #[test]
     fn nf_conntrack_max_advice_needs_a_readable_value() {
         // The rule fires below a floor, and read_sysctl_u64 maps an unreadable
         // or unparseable file to 0, which is below it: a masked or garbled proc
         // entry (a container's, typically) was reported as `current_value: "0"`
         // and answered with a raise on a host whose value was never read.
         let (_, high, others) = zero_switch_paths("nf_conntrack_max_read", b"262144\n");
+        let missing = high.with_file_name("missing");
         let low = high.with_file_name("low");
         std::fs::write(&low, b"65536\n").unwrap();
         let mut info = make_test_info();
         info.memory_total_gb = 16;
         let advice = |path: &std::path::Path| {
             let mut recs = Vec::new();
-            eval_nf_conntrack_max_at(&info, &mut recs, path.to_str().unwrap());
+            eval_nf_conntrack_max_at(
+                &info,
+                &mut recs,
+                path.to_str().unwrap(),
+                missing.to_str().unwrap(),
+            );
             recs
         };
 

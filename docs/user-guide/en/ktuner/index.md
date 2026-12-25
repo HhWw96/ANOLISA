@@ -151,6 +151,12 @@ exactly as `--category` has always done, so a selection that leaves nothing to
 report answers with an empty list and exit `0` (the diagnosis has no blocked
 state). The two flags are mutually exclusive, and a run carrying both is a
 command error (`2`, stderr JSON), decided before the system is read.
+
+For the connection tracking limit, use the key shown in the recommendation.
+When only `/proc/sys/net/nf_conntrack_max` is present, select it with
+`ktuner check --only net.nf_conntrack_max`. If both files exist, the
+preferred key remains `net.netfilter.nf_conntrack_max`.
+
 The report's `counts` object counts the recommendations it carries:
 `performance` and `security` by kind, `high_confidence`, `writable`, and one
 count per category — `network`, `memory`, `io` and `cpu` — each the number of

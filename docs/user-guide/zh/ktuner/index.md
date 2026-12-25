@@ -132,6 +132,11 @@ sudo ktuner rollback --list --category net   # 预览同一集合
 以来的做法一致，因此什么都没选中时输出空建议列表、退出 `0`（诊断没有 blocked
 状态）。两个参数互斥，同时给出是命令错误（`2`、stderr JSON），在读取系统信息
 之前就被拒绝。
+
+筛选连接跟踪表上限时，请使用建议中显示的参数名。如果只有
+`/proc/sys/net/nf_conntrack_max`，可运行 `ktuner check --only net.nf_conntrack_max`。
+两个文件都存在时，仍优先使用 `net.netfilter.nf_conntrack_max`。
+
 报告中的 `counts` 对象统计它携带的建议：按性质分为 `performance` 与
 `security`，另有 `high_confidence`、`writable`，以及每个分类各一个计数——
 `network`、`memory`、`io`、`cpu`——各自等于以同名分类运行 `check --category`
