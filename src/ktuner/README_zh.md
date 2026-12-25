@@ -63,6 +63,17 @@ sudo ktuner rollback --list --category net   # 预览同一集合
 未完成的恢复仍在 stdout 输出 JSON 计数，并保留回滚记录以便重试；未能删除的持久化文件同样计入失败，
 因为它会在下次启动时重新写入调优值；回滚记录本身未能删除时，`rollback --list` 会继续列出这些已恢复的条目。
 
+### bench 输出
+
+```bash
+ktuner bench syscall memory-bandwidth
+```
+
+至少指定一个测量项。运行 `ktuner bench --help` 可查看完整列表及磁盘和回环网络要求。
+命令无需 root 权限。成功时，`results` 按首次指定的顺序返回结果，每项仅一行。
+每行包括请求的标识符 `metric`、数值 `value` 和单位字符串 `unit`。
+数值随主机和负载变化。失败时退出码为 2，错误以 JSON 写入 stderr，不输出部分报告。
+
 ### check 输出
 
 ```json

@@ -193,6 +193,7 @@ sudo ktuner rollback --list --category net   # 预览同一集合
 | 命令 | Root | 作用 |
 |------|------|------|
 | `check`、`why` | 否 | 只读诊断；绝不写内核 |
+| `bench` | 否 | 仅运行指定的负载，可能包括临时文件写入或回环流量 |
 | `tune --dry-run` | 否 | 预览改动，不写入 |
 | `tune`、`fix`、`rollback` | 是（`sudo`） | 写 `/proc/sys`；非 root 直接报错。`rollback --list` 只读但同样需要 root（ledger 是 0700 root 目录下的 0600 文件） |
 
@@ -204,6 +205,24 @@ sudo ktuner rollback --list --category net   # 预览同一集合
 - **无自主 root**：ktuner 非 root 运行时一律报错。通过 cosh 调用时，沙箱守卫与权限提示确保任何 `sudo ktuner tune` 都经人工批准才执行。
 
 ---
+
+## 按需测量
+
+使用 `ktuner bench` 可以测量当前主机的性能，不会应用调优设置。
+例如，要比较改动前后的系统调用开销和内存读取带宽，可在负载相近时分别运行同一条命令。
+
+```bash
+ktuner bench syscall memory-bandwidth
+```
+
+读取 `results` 中各行的数值 `value` 和单位 `unit`。示例中，`syscall` 的单位为 ns/call，
+`memory-bandwidth` 的单位为 GB/s。命令按首次指定的顺序执行，每项只测一次。
+未指定测量项或名称无效时，命令会在开始测量前报告用法错误。
+
+请根据任务可用的资源选择测量项。`context-switch` 使用一对 Unix 套接字，
+`memory-latency` 依次访问指针链。`tcp-latency` 在回环地址监听 TCP 连接。
+`io-latency` 同步写入 4 KiB 数据块，`io-throughput` 顺序写入 128 MiB 并刷盘。
+两项 I/O 测量都需要临时文件空间，通常使用当前工作目录。上面的示例不会执行磁盘或 TCP 测量。
 
 ## 配合 cosh 使用
 

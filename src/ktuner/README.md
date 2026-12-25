@@ -66,6 +66,19 @@ file that survived the cleanup counts as a failure there, because it re-applies
 the tuned values on the next boot, and a ledger that survived keeps
 `rollback --list` reporting the entries of a restore that already ran.
 
+### bench output
+
+```bash
+ktuner bench syscall memory-bandwidth
+```
+
+Select at least one metric. Run `ktuner bench --help` for the list and
+the disk and loopback requirements. No root access is needed.
+On success, `results` contains one row per distinct metric in first-requested
+order. Each row has the requested `metric` identifier, a numeric `value` and a
+`unit` string. Values vary with the host and its load. On failure, the CLI
+returns exit code 2 and a JSON error on stderr without a partial report.
+
 ### check output
 
 ```json

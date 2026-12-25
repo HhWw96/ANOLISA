@@ -62,36 +62,64 @@ pub fn run_all_verbose() -> Result<Vec<BenchResult>> {
     run_all_inner(true)
 }
 
-type BenchFn = fn() -> Result<BenchResult>;
+/// A measurement available to both individual callers and the full suite.
+pub struct Benchmark {
+    /// Stable name used to select this measurement in scripts.
+    pub id: &'static str,
+    label: &'static str,
+    measure: fn() -> Result<BenchResult>,
+}
+
+impl Benchmark {
+    const fn new(
+        id: &'static str,
+        label: &'static str,
+        measure: fn() -> Result<BenchResult>,
+    ) -> Self {
+        Self { id, label, measure }
+    }
+
+    /// Run just this measurement without writing progress to stdout.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying error if the measurement cannot complete.
+    pub fn run(&self) -> Result<BenchResult> {
+        (self.measure)()
+    }
+}
+
+/// Available measurements in the order used by [`run_all_verbose`].
+pub static BENCHMARKS: &[Benchmark] = &[
+    Benchmark::new("syscall", "syscall", bench_syscall_overhead),
+    Benchmark::new("context-switch", "上下文切换", bench_context_switch),
+    Benchmark::new("memory-bandwidth", "内存带宽", bench_mem_bandwidth),
+    Benchmark::new("memory-latency", "内存延迟", bench_mem_latency),
+    Benchmark::new("io-latency", "IO 延迟", bench_io_latency),
+    Benchmark::new("io-throughput", "IO 吞吐", bench_io_throughput),
+    Benchmark::new("tcp-latency", "网络延迟", bench_net_latency),
+];
 
 fn run_all_inner(verbose: bool) -> Result<Vec<BenchResult>> {
     use std::io::Write;
 
-    let benches: &[(&str, BenchFn)] = &[
-        ("syscall", bench_syscall_overhead),
-        ("上下文切换", bench_context_switch),
-        ("内存带宽", bench_mem_bandwidth),
-        ("内存延迟", bench_mem_latency),
-        ("IO 延迟", bench_io_latency),
-        ("IO 吞吐", bench_io_throughput),
-        ("网络延迟", bench_net_latency),
-    ];
+    let benches = BENCHMARKS;
 
     let is_tty = unsafe { libc::isatty(libc::STDOUT_FILENO) } != 0;
 
     let mut results = Vec::with_capacity(benches.len());
-    for (i, (label, bench_fn)) in benches.iter().enumerate() {
+    for (i, bench) in benches.iter().enumerate() {
         if verbose && is_tty {
             print!(
                 "\r    ⋯ [{}/{}] 测量 {}...{}",
                 i + 1,
                 benches.len(),
-                label,
+                bench.label,
                 " ".repeat(10)
             );
             std::io::stdout().flush().ok();
         }
-        results.push(bench_fn()?);
+        results.push(bench.run()?);
     }
     if verbose && is_tty {
         print!("\r{}\r", " ".repeat(60));
@@ -127,13 +155,14 @@ fn bench_context_switch() -> Result<BenchResult> {
     let (mut sock1, mut sock2) = UnixStream::pair()?;
     let buf = [0u8; 1];
 
-    let child = std::thread::spawn(move || {
+    let child = std::thread::Builder::new().spawn(move || -> std::io::Result<()> {
         let mut rbuf = [0u8; 1];
         for _ in 0..iterations {
-            sock2.read_exact(&mut rbuf).ok();
-            sock2.write_all(&buf).ok();
+            sock2.read_exact(&mut rbuf)?;
+            sock2.write_all(&buf)?;
         }
-    });
+        Ok(())
+    })?;
 
     let start = Instant::now();
     let mut rbuf = [0u8; 1];
@@ -143,7 +172,9 @@ fn bench_context_switch() -> Result<BenchResult> {
     }
     let elapsed = start.elapsed();
 
-    child.join().unwrap();
+    child
+        .join()
+        .map_err(|_| anyhow::anyhow!("Unix socket peer panicked"))??;
 
     Ok(context_switch_result(elapsed, iterations))
 }
@@ -354,17 +385,18 @@ fn bench_net_latency() -> Result<BenchResult> {
     let addr = listener.local_addr()?;
     let iterations = 50_000u64;
 
-    let child = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buf = [0u8; 1];
-        for _ in 0..iterations {
-            stream.read_exact(&mut buf).ok();
-            stream.write_all(&buf).ok();
-        }
-    });
-
     let mut stream = TcpStream::connect(addr)?;
     stream.set_nodelay(true)?;
+    let child = std::thread::Builder::new().spawn(move || -> std::io::Result<()> {
+        let (mut stream, _) = listener.accept()?;
+        let mut buf = [0u8; 1];
+        for _ in 0..iterations {
+            stream.read_exact(&mut buf)?;
+            stream.write_all(&buf)?;
+        }
+        Ok(())
+    })?;
+
     let buf = [0u8; 1];
     let mut rbuf = [0u8; 1];
 
@@ -382,7 +414,9 @@ fn bench_net_latency() -> Result<BenchResult> {
     }
     let elapsed = start.elapsed();
 
-    child.join().unwrap();
+    child
+        .join()
+        .map_err(|_| anyhow::anyhow!("TCP peer panicked"))??;
 
     let us_per_rtt = elapsed.as_micros() as f64 / measure_iterations as f64;
 
