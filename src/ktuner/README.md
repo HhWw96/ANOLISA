@@ -210,6 +210,14 @@ An inert name is echoed instead of failing the run:
 {"counts": {"cpu": 0, "high_confidence": 0, "io": 0, "memory": 0, "network": 0, "performance": 0, "security": 0, "writable": 0}, "environment": "物理机/虚拟机", "predicted_score": 30, "recommendations": [], "score": 30, "services": [], "system": {"cpu_cores": 12, "cpu_cores_host": 12, "cpu_model": "AMD Ryzen 9 7945HX with Radeon Graphics", "disks": [{"available_schedulers": ["none", "mq-deadline", "kyber"], "hidden": false, "holders": [], "name": "sdd", "nr_requests": 950, "read_ahead_kb": 128, "rq_affinity": 1, "scheduler": "none", "type": "HDD"}, {"available_schedulers": ["none", "mq-deadline", "kyber"], "hidden": false, "holders": [], "name": "sdb", "nr_requests": 950, "read_ahead_kb": 128, "rq_affinity": 1, "scheduler": "none", "type": "HDD"}], "kernel": "6.6.87.2-microsoft-standard-WSL2", "memory_gb": 11, "memory_gb_host": 11, "network": [{"name": "eth0", "speed_mbps": 10000}], "numa_nodes": 1, "os_distro": "Ubuntu 24.04.3 LTS"}, "total_checked": 208, "unmatched_only": ["no_such_ktuner_param"], "workload": "mixed"}
 ```
 
+### disks output
+
+`ktuner disks` returns a `disks` array sorted by device name. An unavailable or
+unparseable `nr_requests`, `read_ahead_kb` or `rq_affinity` is `null`. A measured
+zero stays `0`. The same fields in `check` keep their original numeric format.
+Success returns `0`. Failure to enumerate `/sys/block` returns `2` with JSON
+on stderr.
+
 ### why output
 
 `ktuner why <param>` explains one parameter. A parameter the rules recommend

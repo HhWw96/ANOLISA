@@ -28,6 +28,8 @@ enum Commands {
         #[arg(long)]
         only: Vec<String>,
     },
+    /// List disk inventory as JSON, with null for unavailable numeric queue readings
+    Disks,
     /// Apply tuning recommendations
     Tune {
         #[arg(long)]
@@ -117,6 +119,7 @@ fn main() {
             exclude,
             only,
         } => cmd_check(cats, conservative, exclude, only),
+        Commands::Disks => cmd_disks(),
         Commands::Tune {
             dry_run,
             conservative,
@@ -265,6 +268,29 @@ fn cmd_check(
     Ok(code)
 }
 
+fn cmd_disks() -> Result<i32> {
+    let disks =
+        detect::disk_inventory().map_err(|e| anyhow::anyhow!("cannot list /sys/block: {e}"))?;
+    let rows: Vec<_> = disks.iter().map(|disk| disk_json(disk, None)).collect();
+    print_json(&json!({ "disks": rows }))?;
+    Ok(0)
+}
+
+// Only the original check contract substitutes a numeric zero for a missing sample.
+fn disk_json(disk: &detect::DiskInfo, missing: Option<u64>) -> serde_json::Value {
+    json!({
+        "name": disk.name,
+        "type": disk.disk_type.to_string(),
+        "scheduler": disk.scheduler,
+        "available_schedulers": disk.available_schedulers,
+        "nr_requests": disk.nr_requests.or(missing),
+        "read_ahead_kb": disk.read_ahead_kb.or(missing),
+        "rq_affinity": disk.rq_affinity.or(missing),
+        "hidden": disk.hidden,
+        "holders": disk.holders,
+    })
+}
+
 /// The `system` section of the check report: the machine as the engine saw
 /// it, so a caller can identify the host behind the findings without
 /// re-reading it. The disk entries carry the fields the disk rules gate on
@@ -284,19 +310,7 @@ fn system_json(info: &detect::SystemInfo) -> serde_json::Value {
     let disks: Vec<serde_json::Value> = info
         .disks
         .iter()
-        .map(|disk| {
-            json!({
-                "name": disk.name,
-                "type": disk.disk_type.to_string(),
-                "scheduler": disk.scheduler,
-                "available_schedulers": disk.available_schedulers,
-                "nr_requests": disk.nr_requests.unwrap_or(0),
-                "read_ahead_kb": disk.read_ahead_kb.unwrap_or(0),
-                "rq_affinity": disk.rq_affinity.unwrap_or(0),
-                "hidden": disk.hidden,
-                "holders": disk.holders,
-            })
-        })
+        .map(|disk| disk_json(disk, Some(0)))
         .collect();
     let network: Vec<serde_json::Value> = info
         .network
@@ -5033,6 +5047,32 @@ mod tests {
             ]
         );
         assert!(normalize_params(&[]).is_empty());
+    }
+
+    #[test]
+    fn disk_json_keeps_real_zero_distinct_from_unavailable() {
+        let mut disk = detect::DiskInfo {
+            name: "nvme0n1".into(),
+            disk_type: detect::DiskType::NVMe,
+            scheduler: "none".into(),
+            available_schedulers: vec!["none".into()],
+            nr_requests: None,
+            read_ahead_kb: None,
+            rq_affinity: None,
+            hidden: false,
+            holders: Vec::new(),
+        };
+        let missing = disk_json(&disk, None);
+        let legacy = disk_json(&disk, Some(0));
+        disk.nr_requests = Some(0);
+        disk.read_ahead_kb = Some(0);
+        disk.rq_affinity = Some(0);
+        let zeros = disk_json(&disk, None);
+        assert_eq!(legacy, zeros);
+        for key in ["nr_requests", "read_ahead_kb", "rq_affinity"] {
+            assert_eq!(missing.get(key), Some(&serde_json::Value::Null));
+            assert_eq!(zeros[key], json!(0));
+        }
     }
 
     #[test]

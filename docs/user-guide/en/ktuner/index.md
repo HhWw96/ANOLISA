@@ -49,6 +49,21 @@ The examples below assume `ktuner` is on your `PATH`.
 
 ---
 
+## Collect disk readings
+
+To aggregate queue settings across the disks KTuner recognizes, run this
+read-only command as an ordinary user. It skips process discovery and rule
+evaluation.
+
+```bash
+ktuner disks
+```
+
+In the `disks` array, a `read_ahead_kb` of `0` is a measured zero. Keep it
+when averaging readings and skip `null` values. An empty array means the
+scan succeeded with no matching disks. If KTuner cannot list `/sys/block`,
+it exits with `2` so the collector can retry.
+
 ## Quick Start
 
 ```bash
@@ -225,6 +240,7 @@ stderr JSON), and an unknown category is refused with the message `check` and `t
 
 | Command | Root | Effect |
 |---------|------|--------|
+| `disks` | No | Read-only disk inventory |
 | `check`, `why` | No | Read-only diagnosis; never writes the kernel |
 | `tune --dry-run` | No | Previews changes, writes nothing |
 | `tune`, `fix`, `rollback` | Yes (`sudo`) | Writes `/proc/sys`; refuses to run if not root. `rollback --list` is read-only but shares the root gate (the ledger is 0600 under a 0700 root-owned dir) |
