@@ -92,10 +92,22 @@ impl EvalResult {
     /// already floored at 30, so that sum counts the floor as a gain and
     /// overstates the result whenever the penalty exceeds 70.
     pub fn score_after_applying(&self, applied: &[Recommendation]) -> usize {
+        // Small plans need no allocation. Bound the scan even when only one
+        // side is small, as a library caller may pass a much larger plan.
+        if applied.len().min(self.recommendations.len()) <= 16 {
+            return self.score_excluding(|param| applied.iter().any(|rec| rec.param == param));
+        }
+
+        let names: std::collections::HashSet<_> =
+            applied.iter().map(|rec| rec.param.as_str()).collect();
+        self.score_excluding(|param| names.contains(param))
+    }
+
+    fn score_excluding(&self, applied: impl Fn(&str) -> bool) -> usize {
         let remaining: usize = self
             .recommendations
             .iter()
-            .filter(|rec| !applied.iter().any(|a| a.param == rec.param))
+            .filter(|rec| !applied(&rec.param))
             .map(|rec| rec.confidence.weight())
             .sum();
         100usize.saturating_sub(remaining).max(30)
