@@ -264,6 +264,24 @@ parameter that cannot be found, or whose value cannot be read, refuses the
 whole command with the error a single parameter gets (`2`, stderr JSON naming
 the parameter, nothing on stdout): a batch never answers half a question, so a
 typo cannot drop the rest of the batch behind a successful exit.
+### bench output
+
+```bash
+ktuner bench syscall memory-bandwidth
+```
+
+Select at least one metric. Run `ktuner bench --help` for the list and
+the disk and loopback requirements. No root access is needed.
+On a 64-bit host, each memory benchmark needs 64 MiB for its buffers
+at peak. Metrics run one at a time. If the allocator rejects a buffer
+request, the command reports the failed metric. An OS kill cannot be
+reported this way.
+
+On success, `results` contains one row per distinct metric in first-requested
+order. Each row has the requested `metric` identifier, a numeric `value` and a
+`unit` string. Values vary with the host and its load. On failure, the CLI
+returns exit code 2 and a JSON error on stderr without a partial report.
+
 ### tune output
 
 ```json
