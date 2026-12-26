@@ -228,6 +228,7 @@ stderr JSON), and an unknown category is refused with the message `check` and `t
 | `check`, `why` | No | Read-only diagnosis; never writes the kernel |
 | `tune --dry-run` | No | Previews changes, writes nothing |
 | `tune`, `fix`, `rollback` | Yes (`sudo`) | Writes `/proc/sys`; refuses to run if not root. `rollback --list` is read-only but shares the root gate (the ledger is 0600 under a 0700 root-owned dir) |
+| `bench` | No | Runs only the selected workloads, which can include temporary writes or loopback traffic |
 
 Safety guarantees:
 
@@ -237,6 +238,35 @@ Safety guarantees:
 - **No autonomous root**: ktuner errors out unless run as root. When invoked through cosh, the sandbox guard and permission prompt ensure a human approves before any `sudo ktuner tune` runs.
 
 ---
+
+## Measure selected operations
+
+Use `ktuner bench` to measure the current host without applying any settings.
+For example, compare syscall overhead and memory read bandwidth before and
+after a change by running the same command under a similar load.
+
+```bash
+ktuner bench syscall memory-bandwidth
+```
+
+Read the numeric `value` and its `unit` in each row of `results`. The example
+returns `syscall` in ns/call and `memory-bandwidth` in GB/s. The command
+runs each named metric once in the order first requested. An empty list or
+unknown name gives a usage error before any measurement starts.
+
+Choose only the operations your job can afford. `context-switch` uses a Unix
+socket pair and `memory-latency` follows a chain of memory accesses.
+`tcp-latency` opens a TCP listener on loopback. `io-latency` writes 4 KiB
+blocks synchronously and `io-throughput` writes 128 MiB and flushes the file.
+Both I/O metrics need space for a temporary file, normally in the working
+directory. The example above selects neither disk nor TCP measurements.
+
+Before starting any measurement, the command checks the process's file size
+limit (`RLIMIT_FSIZE`) for each selected I/O metric. Allow 4,100,096 bytes for
+`io-latency` including its warm-up write, and 134,217,728 bytes for
+`io-throughput`. Each uses a separate file. If the limit is too low, the
+command exits 2 with a JSON error on stderr. Free space and filesystem
+quotas can still cause a write to fail.
 
 ## Usage with cosh
 

@@ -62,36 +62,82 @@ pub fn run_all_verbose() -> Result<Vec<BenchResult>> {
     run_all_inner(true)
 }
 
-type BenchFn = fn() -> Result<BenchResult>;
+/// A measurement available to both individual callers and the full suite.
+pub struct Benchmark {
+    /// Stable name used to select this measurement in scripts.
+    pub id: &'static str,
+    /// Final size of the temporary file in bytes, or zero for a disk-free run.
+    pub scratch_bytes: usize,
+    label: &'static str,
+    measure: fn() -> Result<BenchResult>,
+}
+
+impl Benchmark {
+    const fn new(
+        id: &'static str,
+        label: &'static str,
+        measure: fn() -> Result<BenchResult>,
+    ) -> Self {
+        Self {
+            id,
+            scratch_bytes: 0,
+            label,
+            measure,
+        }
+    }
+
+    const fn with_scratch(mut self, bytes: usize) -> Self {
+        self.scratch_bytes = bytes;
+        self
+    }
+
+    /// Run just this measurement without writing progress to stdout.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying error if the measurement cannot complete.
+    pub fn run(&self) -> Result<BenchResult> {
+        (self.measure)()
+    }
+}
+
+const SYNC_BLOCK_BYTES: usize = 4096;
+const SYNC_WRITES: usize = 1000;
+const SEQUENTIAL_BYTES: usize = 128 * 1024 * 1024;
+
+/// Available measurements in the order used by [`run_all_verbose`].
+pub static BENCHMARKS: &[Benchmark] = &[
+    Benchmark::new("syscall", "syscall", bench_syscall_overhead),
+    Benchmark::new("context-switch", "上下文切换", bench_context_switch),
+    Benchmark::new("memory-bandwidth", "内存带宽", bench_mem_bandwidth),
+    Benchmark::new("memory-latency", "内存延迟", bench_mem_latency),
+    // The warm-up write stays in the same file as the timed writes.
+    Benchmark::new("io-latency", "IO 延迟", bench_io_latency)
+        .with_scratch((SYNC_WRITES + 1) * SYNC_BLOCK_BYTES),
+    Benchmark::new("io-throughput", "IO 吞吐", bench_io_throughput).with_scratch(SEQUENTIAL_BYTES),
+    Benchmark::new("tcp-latency", "网络延迟", bench_net_latency),
+];
 
 fn run_all_inner(verbose: bool) -> Result<Vec<BenchResult>> {
     use std::io::Write;
 
-    let benches: &[(&str, BenchFn)] = &[
-        ("syscall", bench_syscall_overhead),
-        ("上下文切换", bench_context_switch),
-        ("内存带宽", bench_mem_bandwidth),
-        ("内存延迟", bench_mem_latency),
-        ("IO 延迟", bench_io_latency),
-        ("IO 吞吐", bench_io_throughput),
-        ("网络延迟", bench_net_latency),
-    ];
+    let benches = BENCHMARKS;
 
     let is_tty = unsafe { libc::isatty(libc::STDOUT_FILENO) } != 0;
 
     let mut results = Vec::with_capacity(benches.len());
-    for (i, (label, bench_fn)) in benches.iter().enumerate() {
+    for (i, bench) in benches.iter().enumerate() {
         if verbose && is_tty {
             print!(
                 "\r    ⋯ [{}/{}] 测量 {}...{}",
                 i + 1,
                 benches.len(),
-                label,
+                bench.label,
                 " ".repeat(10)
             );
             std::io::stdout().flush().ok();
         }
-        results.push(bench_fn()?);
+        results.push(bench.run()?);
     }
     if verbose && is_tty {
         print!("\r{}\r", " ".repeat(60));
@@ -127,13 +173,14 @@ fn bench_context_switch() -> Result<BenchResult> {
     let (mut sock1, mut sock2) = UnixStream::pair()?;
     let buf = [0u8; 1];
 
-    let child = std::thread::spawn(move || {
+    let child = std::thread::Builder::new().spawn(move || -> std::io::Result<()> {
         let mut rbuf = [0u8; 1];
         for _ in 0..iterations {
-            sock2.read_exact(&mut rbuf).ok();
-            sock2.write_all(&buf).ok();
+            sock2.read_exact(&mut rbuf)?;
+            sock2.write_all(&buf)?;
         }
-    });
+        Ok(())
+    })?;
 
     let start = Instant::now();
     let mut rbuf = [0u8; 1];
@@ -143,7 +190,9 @@ fn bench_context_switch() -> Result<BenchResult> {
     }
     let elapsed = start.elapsed();
 
-    child.join().unwrap();
+    child
+        .join()
+        .map_err(|_| anyhow::anyhow!("Unix socket peer panicked"))??;
 
     Ok(context_switch_result(elapsed, iterations))
 }
@@ -160,15 +209,22 @@ fn context_switch_result(elapsed: std::time::Duration, iterations: u64) -> Bench
     }
 }
 
+// Reserve before filling large buffers so a rejected request reaches the
+// caller as a measurement error instead of aborting the process.
+fn reserve_buffer<T>(len: usize) -> Result<Vec<T>> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len)
+        .context("allocate benchmark buffer")?;
+    Ok(buf)
+}
+
 fn bench_mem_bandwidth() -> Result<BenchResult> {
     let size = 64 * 1024 * 1024; // 64MB
-    let mut buf: Vec<u8> = vec![0u8; size];
+    let mut buf = reserve_buffer(size)?;
     let iterations = 10;
 
-    // Warm up
-    for b in buf.iter_mut() {
-        *b = 1;
-    }
+    // Touch every page before starting the timer.
+    buf.resize(size, 1u8);
 
     let start = Instant::now();
     for _ in 0..iterations {
@@ -192,15 +248,16 @@ fn bench_mem_bandwidth() -> Result<BenchResult> {
 
 /// A Fisher-Yates shuffle of `0..size` from a fixed seed, so the pointer
 /// chain below is random but reproducible.
-fn shuffled_order(size: usize, seed: u64) -> Vec<usize> {
-    let mut chain: Vec<usize> = (0..size).collect();
+fn shuffled_order(size: usize, seed: u64) -> Result<Vec<usize>> {
+    let mut chain = reserve_buffer(size)?;
+    chain.extend(0..size);
     let mut seed = seed;
     for i in (1..size).rev() {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
         let j = (seed as usize) % (i + 1);
         chain.swap(i, j);
     }
-    chain
+    Ok(chain)
 }
 
 /// The index chain [`bench_mem_latency`] chases: the whole `chain` order as
@@ -215,22 +272,47 @@ fn shuffled_order(size: usize, seed: u64) -> Vec<usize> {
 /// and the walk reports ns per access over that fragment: at the production
 /// seed the `0` lands at slot 7224, so 7224 of the 4194304 entries are never
 /// touched while the benchmark still reports the latency of a 32 MB structure.
-fn pointer_chain(chain: &[usize]) -> Vec<usize> {
-    let mut indices = vec![0usize; chain.len()];
+fn pointer_chain(mut order: Vec<usize>) -> Result<Vec<usize>> {
+    // Every node is an index into this permutation. When two indices fit
+    // in a word, keep the original order in the low half and build the
+    // successor table in the high half without a second full-size buffer.
+    const HALF: u32 = usize::BITS / 2;
+    const MASK: usize = (1 << HALF) - 1;
+    if order.len() > MASK + 1 {
+        return separate_chain(&order);
+    }
+    if let Some(&last) = order.last() {
+        let mut node = last;
+        for i in 0..order.len() {
+            let next = order[i] & MASK;
+            order[node] |= next << HALF;
+            node = next;
+        }
+        for link in &mut order {
+            *link >>= HALF;
+        }
+    }
+    Ok(order)
+}
+
+// A 32-bit target needs both buffers for the production chain.
+fn separate_chain(chain: &[usize]) -> Result<Vec<usize>> {
+    let mut indices = reserve_buffer(chain.len())?;
+    indices.resize(chain.len(), 0);
     let Some(last) = chain.len().checked_sub(1) else {
-        return indices;
+        return Ok(indices);
     };
     for (i, &node) in chain.iter().enumerate() {
         indices[node] = chain[if i == last { 0 } else { i + 1 }];
     }
-    indices
+    Ok(indices)
 }
 
 fn bench_mem_latency() -> Result<BenchResult> {
     let size = 4 * 1024 * 1024; // 4M entries = 32MB on 64-bit
 
     // Build linked list via index chain
-    let indices = pointer_chain(&shuffled_order(size, 42));
+    let indices = pointer_chain(shuffled_order(size, 42)?)?;
 
     // Chase pointers
     let iterations = 2_000_000;
@@ -270,7 +352,7 @@ fn bench_io_latency() -> Result<BenchResult> {
 
     let path = bench_io_path(&bench_io_dir(), "ktuner_io_bench");
     let path = path.as_str();
-    let iterations = 1000u64;
+    let iterations = SYNC_WRITES;
 
     let mut file = OpenOptions::new()
         .write(true)
@@ -279,7 +361,7 @@ fn bench_io_latency() -> Result<BenchResult> {
         .open(path)
         .with_context(|| format!("create benchmark scratch file {path}"))?;
 
-    let data = [0u8; 4096];
+    let data = [0u8; SYNC_BLOCK_BYTES];
 
     let _cleanup = RemoveOnDrop(path);
 
@@ -310,10 +392,11 @@ fn bench_io_throughput() -> Result<BenchResult> {
     let path = bench_io_path(&bench_io_dir(), "ktuner_io_tput_bench");
     let path = path.as_str();
     let block_size = 1024 * 1024; // 1MB blocks
-    let total_size = 128 * 1024 * 1024; // 128MB total
+    let total_size = SEQUENTIAL_BYTES;
     let blocks = total_size / block_size;
 
-    let data = vec![0u8; block_size];
+    let mut data = reserve_buffer(block_size)?;
+    data.resize(block_size, 0u8);
 
     let mut file = OpenOptions::new()
         .write(true)
@@ -354,17 +437,18 @@ fn bench_net_latency() -> Result<BenchResult> {
     let addr = listener.local_addr()?;
     let iterations = 50_000u64;
 
-    let child = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buf = [0u8; 1];
-        for _ in 0..iterations {
-            stream.read_exact(&mut buf).ok();
-            stream.write_all(&buf).ok();
-        }
-    });
-
     let mut stream = TcpStream::connect(addr)?;
     stream.set_nodelay(true)?;
+    let child = std::thread::Builder::new().spawn(move || -> std::io::Result<()> {
+        let (mut stream, _) = listener.accept()?;
+        let mut buf = [0u8; 1];
+        for _ in 0..iterations {
+            stream.read_exact(&mut buf)?;
+            stream.write_all(&buf)?;
+        }
+        Ok(())
+    })?;
+
     let buf = [0u8; 1];
     let mut rbuf = [0u8; 1];
 
@@ -382,7 +466,9 @@ fn bench_net_latency() -> Result<BenchResult> {
     }
     let elapsed = start.elapsed();
 
-    child.join().unwrap();
+    child
+        .join()
+        .map_err(|_| anyhow::anyhow!("TCP peer panicked"))??;
 
     let us_per_rtt = elapsed.as_micros() as f64 / measure_iterations as f64;
 
@@ -413,12 +499,35 @@ mod tests {
     }
 
     #[test]
+    fn impossible_memory_order_returns_an_error() {
+        // Capacity overflow is deterministic and requires no large allocation.
+        let err = shuffled_order(usize::MAX, 42).unwrap_err();
+        assert!(err.is::<std::collections::TryReserveError>());
+    }
+
+    #[test]
+    fn pointer_chain_preserves_the_exact_shuffled_successors() {
+        // A different cycle can still visit every entry. Keep the actual
+        // per-index links and the wraparound used by the timed walk.
+        for len in [0, 1, 2, 7, 257, 65_536, 65_537] {
+            let order = shuffled_order(len, 42).unwrap();
+            let expected = separate_chain(&order).unwrap();
+            let allocation = order.as_ptr();
+            let indices = pointer_chain(order).unwrap();
+            assert_eq!(indices, expected);
+            if len > 0 && usize::BITS == 64 {
+                assert_eq!(indices.as_ptr(), allocation);
+            }
+        }
+    }
+
+    #[test]
     fn the_pointer_chain_reaches_every_entry() {
         // One cycle through the whole permutation: `bench_mem_latency` reports
         // ns per access over the chain it walks, so a node the walk cannot
         // reach shortens the measured footprint without changing the count.
         let size = 16;
-        let order = shuffled_order(size, 42);
+        let order = shuffled_order(size, 42).unwrap();
         let zero_at = order.iter().position(|&node| node == 0).unwrap();
         assert!(
             zero_at != size - 1,
@@ -426,7 +535,7 @@ mod tests {
              fixture cannot exercise the split: {order:?}"
         );
 
-        let indices = pointer_chain(&order);
+        let indices = pointer_chain(order.clone()).unwrap();
         let mut seen = vec![false; size];
         let mut idx = 0usize;
         for _ in 0..size {
@@ -446,8 +555,8 @@ mod tests {
         // `size - 1` would underflow on the empty case's guard, so the one-node
         // ring is pinned separately: the walk must stay on 0 rather than read
         // an out-of-range slot.
-        assert_eq!(pointer_chain(&[0]), vec![0]);
-        assert!(pointer_chain(&[]).is_empty());
+        assert_eq!(pointer_chain(vec![0]).unwrap(), vec![0]);
+        assert!(pointer_chain(vec![]).unwrap().is_empty());
     }
 
     #[test]
@@ -458,7 +567,7 @@ mod tests {
         for zero_at in 0..6usize {
             let mut order: Vec<usize> = (1..=6).collect();
             order.insert(zero_at, 0);
-            let indices = pointer_chain(&order);
+            let indices = pointer_chain(order.clone()).unwrap();
             let mut seen = vec![false; order.len()];
             let mut idx = 0usize;
             for _ in 0..order.len() {

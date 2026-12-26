@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use ktuner_engine::{
-    self as engine, category, detect, evaluate, rules, services, tuner, Recommendation,
+    self as engine, bench, category, detect, evaluate, rules, services, tuner, Recommendation,
 };
 use serde_json::json;
 
@@ -14,6 +14,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Measure only the named benchmarks in the order requested
+    ///
+    /// io-latency and io-throughput write temporary files. tcp-latency uses
+    /// a TCP loopback socket. Repeated names run once.
+    Bench {
+        #[arg(
+            required = true,
+            value_name = "METRIC",
+            value_parser = clap::builder::PossibleValuesParser::new(
+                bench::BENCHMARKS.iter().map(|metric| metric.id)
+            )
+        )]
+        metrics: Vec<String>,
+    },
     /// Diagnose system and output tuning recommendations
     Check {
         /// Keep only this category; may be repeated (the union is kept)
@@ -111,6 +125,7 @@ fn main() {
         }
     };
     let result = match cli.command {
+        Commands::Bench { metrics } => cmd_bench(&metrics),
         Commands::Check {
             category: cats,
             conservative,
@@ -142,6 +157,67 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+// A write past RLIMIT_FSIZE can terminate the CLI with SIGXFSZ before
+// it can report the error as JSON. Check the whole selection up front.
+fn check_scratch_limit(selected: &[&bench::Benchmark]) -> Result<()> {
+    use anyhow::Context;
+
+    if selected.iter().all(|metric| metric.scratch_bytes == 0) {
+        return Ok(());
+    }
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: limit is valid writable storage for the duration of the call.
+    if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("read RLIMIT_FSIZE");
+    }
+    for metric in selected {
+        // Each measurement creates its own file. The limit is per file.
+        anyhow::ensure!(
+            (metric.scratch_bytes as libc::rlim_t) <= limit.rlim_cur,
+            "benchmark {} needs {} bytes in one scratch file, RLIMIT_FSIZE is {} bytes",
+            metric.id,
+            metric.scratch_bytes,
+            limit.rlim_cur
+        );
+    }
+    Ok(())
+}
+
+fn cmd_bench(metrics: &[String]) -> Result<i32> {
+    use anyhow::Context;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut selected = Vec::new();
+    for id in metrics {
+        if !seen.insert(id) {
+            continue;
+        }
+        let metric = bench::BENCHMARKS
+            .iter()
+            .find(|metric| metric.id == id)
+            .with_context(|| format!("unknown benchmark {id}"))?;
+        selected.push(metric);
+    }
+
+    check_scratch_limit(&selected)?;
+    let mut results = Vec::with_capacity(selected.len());
+    for metric in selected {
+        let id = metric.id;
+        let sample = metric.run().with_context(|| format!("benchmark {id}"))?;
+        anyhow::ensure!(sample.value.is_finite(), "non-finite result for {id}");
+        results.push(json!({
+            "metric": id,
+            "value": sample.value,
+            "unit": sample.unit,
+        }));
+    }
+    print_json(&json!({ "results": results }))?;
+    Ok(0)
 }
 
 /// The stderr body a command error reports: `main` renders every command
