@@ -227,9 +227,9 @@ fn cmd_check(
 
     let score = eval.score();
     let counts = category::RecCounts::from_recs(&recs);
-    let predicted_score = predicted_score(&eval, &recs);
-
+    let code = if recs.is_empty() { 0 } else { 1 };
     let recs_json: Vec<serde_json::Value> = recs.iter().map(rec_json).collect();
+    let predicted_score = predicted_score(&eval, recs);
 
     let mut output = json!({
         "score": score,
@@ -261,7 +261,6 @@ fn cmd_check(
     }
     print_json(&output)?;
 
-    let code = if recs.is_empty() { 0 } else { 1 };
     Ok(code)
 }
 
@@ -506,13 +505,11 @@ fn skip_reason<'a>(
 /// skipped entries predicted a score `tune` cannot deliver — on a container
 /// whose /proc/sys is read-only every entry is skipped and `check` reported
 /// the tuned score while the plan answered "blocked, applied 0".
-fn predicted_score(eval: &rules::EvalResult, view: &[Recommendation]) -> usize {
-    let applicable: Vec<Recommendation> = view
-        .iter()
-        .filter(|rec| skip_reason(rec, &[]).is_none())
-        .cloned()
-        .collect();
-    eval.score_after_applying(&applicable)
+fn predicted_score(eval: &rules::EvalResult, mut view: Vec<Recommendation>) -> usize {
+    // Counts, report rows and exit status already describe the full view.
+    // Reuse it for the plan without copying each finding's strings again.
+    view.retain(|rec| skip_reason(rec, &[]).is_none());
+    eval.score_after_applying(&view)
 }
 
 /// The `would_skip` payload: every in-scope recommendation a real run would
@@ -3412,15 +3409,16 @@ mod tests {
         let eval = evaluation(view.clone());
         // Only fs.file-max's penalty (3) comes off: the two skipped entries
         // keep theirs, so the plan reaches 94, not 100.
-        assert_eq!(predicted_score(&eval, &view), 94);
+        assert_eq!(predicted_score(&eval, view), 94);
 
         // A fully blocked plan delivers nothing, so the prediction is the
         // score the host already has — never the tuned score.
         let blocked = vec![rec("vm.swappiness", false), rec("vm.nr_hugepages", true)];
         let eval = evaluation(blocked.clone());
-        assert_eq!(predicted_score(&eval, &blocked), eval.score());
+        let prediction = predicted_score(&eval, blocked);
+        assert_eq!(prediction, eval.score());
         assert!(
-            predicted_score(&eval, &blocked) < 100,
+            prediction < 100,
             "a blocked plan must not promise the tuned score"
         );
     }

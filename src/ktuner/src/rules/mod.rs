@@ -80,10 +80,7 @@ impl EvalResult {
     /// Health score for this result: 100 minus the penalty of every finding,
     /// floored at 30 so a heavily untuned host stays on a readable scale.
     pub fn score(&self) -> usize {
-        if self.recommendations.is_empty() {
-            return 100;
-        }
-        100usize.saturating_sub(self.penalty()).max(30)
+        self.score_excluding(|_| false)
     }
 
     /// Score the system would report once every recommendation in `applied` has
@@ -92,13 +89,58 @@ impl EvalResult {
     /// already floored at 30, so that sum counts the floor as a gain and
     /// overstates the result whenever the penalty exceeds 70.
     pub fn score_after_applying(&self, applied: &[Recommendation]) -> usize {
-        let remaining: usize = self
-            .recommendations
-            .iter()
-            .filter(|rec| !applied.iter().any(|a| a.param == rec.param))
-            .map(|rec| rec.confidence.weight())
-            .sum();
-        100usize.saturating_sub(remaining).max(30)
+        // An unfiltered plan can already cover every finding in report order.
+        // Compare the names too: a duplicate can hide a missing parameter.
+        if applied.len() == self.recommendations.len()
+            && applied
+                .iter()
+                .zip(&self.recommendations)
+                .all(|(plan, rec)| plan.param == rec.param)
+        {
+            return 100;
+        }
+
+        // Small plans need no allocation. Bound the scan even when only one
+        // side is small, as a library caller may pass a much larger plan.
+        if applied.len().min(self.recommendations.len()) <= 16 {
+            return self.score_excluding(|param| applied.iter().any(|rec| rec.param == param));
+        }
+
+        // A caller can score a small diagnosis against a much larger plan.
+        // Index the shorter slice and stop when every finding is covered.
+        if applied.len() > self.recommendations.len() {
+            let mut pending: std::collections::HashSet<_> = self
+                .recommendations
+                .iter()
+                .map(|rec| rec.param.as_str())
+                .collect();
+            for rec in applied {
+                pending.remove(rec.param.as_str());
+                if pending.is_empty() {
+                    return 100;
+                }
+            }
+            // A name can carry several penalties. Count the original rows.
+            return self.score_excluding(|param| !pending.contains(param));
+        }
+
+        let names: std::collections::HashSet<_> =
+            applied.iter().map(|rec| rec.param.as_str()).collect();
+        self.score_excluding(|param| names.contains(param))
+    }
+
+    fn score_excluding(&self, applied: impl Fn(&str) -> bool) -> usize {
+        let mut score = 100usize;
+        for rec in &self.recommendations {
+            if !applied(&rec.param) {
+                score = score.saturating_sub(rec.confidence.weight());
+                // Further penalties cannot lower a score past its floor.
+                if score <= 30 {
+                    return 30;
+                }
+            }
+        }
+        score
     }
 }
 
