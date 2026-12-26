@@ -1847,6 +1847,36 @@ fn read_cmdline_from(path: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+#[cfg(test)]
+mod process_sample_tests;
+
+// The collector and client checks must see the same argv. A client on the
+// first read and an exporter on the second can otherwise pass both filters.
+// The runtime marker must describe that same invocation too.
+fn record_process(
+    procs: &mut Vec<ProcessInfo>,
+    comm: String,
+    read_args: impl FnOnce() -> Option<String>,
+) {
+    if is_monitoring_helper_name(&comm) {
+        return;
+    }
+    if let Some(args) = read_args() {
+        if cmdline_names_helper(args.split('\0')) || cmdline_names_service_tool(&args) {
+            return;
+        }
+        if is_generic_runtime(&comm) {
+            if let Some(service) = runtime_service_from_cmdline(&args) {
+                procs.push(ProcessInfo {
+                    name: service.to_owned(),
+                });
+            }
+        }
+    }
+    // An inaccessible cmdline still leaves a usable process name.
+    procs.push(ProcessInfo { name: comm });
+}
+
 fn read_processes() -> Result<Vec<ProcessInfo>> {
     let mut procs = Vec::new();
     let proc_dir = "/proc";
@@ -1855,32 +1885,10 @@ fn read_processes() -> Result<Vec<ProcessInfo>> {
         for entry in entries.filter_map(|e| e.ok()) {
             let fname = entry.file_name().to_string_lossy().to_string();
             if fname.parse::<u32>().is_ok() {
-                let comm_path = format!("/proc/{fname}/comm");
-                if let Some(comm) = read_comm_from(&comm_path) {
-                    // A metrics exporter shares its target's name prefix
-                    // ("postgres_exporter"), so keeping it in the process list
-                    // makes the database rules fire on a host that only scrapes
-                    // metrics. It is not the workload, so drop it here rather
-                    // than teaching every rule about exporters.
-                    if is_monitoring_helper(&fname) {
-                        continue;
-                    }
-                    // A client tool names the service it talks to, not the
-                    // service: `clickhouse-client` and `kafka-topics.sh` are
-                    // not a database or a broker, and only the host that runs
-                    // the daemon should get the daemon's rules.
-                    if is_service_tool(&fname) {
-                        continue;
-                    }
-                    // For a JVM the name is just "java" (likewise
-                    // "python"/"node"/"beam.smp"), so the actual service is
-                    // invisible. Recover it from cmdline.
-                    if is_generic_runtime(&comm) {
-                        if let Some(svc) = detect_runtime_service(&fname) {
-                            procs.push(ProcessInfo { name: svc });
-                        }
-                    }
-                    procs.push(ProcessInfo { name: comm });
+                if let Some(comm) = read_comm_from(&format!("/proc/{fname}/comm")) {
+                    record_process(&mut procs, comm, || {
+                        read_cmdline_from(&format!("/proc/{fname}/cmdline"))
+                    });
                 }
             }
         }
@@ -1920,27 +1928,12 @@ pub(crate) fn is_monitoring_helper_name(name: &str) -> bool {
             .any(|token| token == "exporter")
 }
 
-/// Whether `pid` is a metrics collector. The kernel truncates
-/// `/proc/<pid>/comm` and the name field of `/proc/<pid>/stat` to 15 bytes,
-/// which hides the distinguishing suffix: `postgres_exporter` becomes
-/// `postgres_export` and is then indistinguishable from a real PostgreSQL
-/// server by name alone. The command line keeps the full name the process was
-/// started with, so it decides when the truncated name does not.
-pub(crate) fn is_monitoring_helper(pid: &str) -> bool {
-    let comm = read_comm_from(&format!("/proc/{pid}/comm")).unwrap_or_default();
-    if is_monitoring_helper_name(&comm) {
-        return true;
-    }
-    read_cmdline_from(&format!("/proc/{pid}/cmdline"))
-        .map(|cmdline| cmdline_names_helper(cmdline.split('\0')))
-        .unwrap_or(false)
-}
-
 /// Whether a command line names a metrics collector. Only the program being
 /// run decides — argv[0], the payload of a `sh -c` wrapper, the jar a JVM
 /// runs, or the script an interpreter launches — because a bare `exporter`
 /// token in a later argument (a config path, say) does not make the process a
-/// collector.
+/// collector. The full name here matters because comm can truncate
+/// the exporter suffix of a name such as postgres_exporter.
 fn cmdline_names_helper<'a>(args: impl Iterator<Item = &'a str>) -> bool {
     let args: Vec<&str> = args.collect();
     let Some(&program) = args.first() else {
@@ -2134,25 +2127,13 @@ fn program_names_service_tool(program: &str) -> bool {
     })
 }
 
-/// Whether `pid` runs a service tool instead of the workload.
-///
-/// Like [`is_monitoring_helper`], the program decides: argv[0] for a binary
-/// (a multi-call tool is started under its own name), and — because the kernel
-/// runs a script under its interpreter — the script path in the argument after
-/// argv[0] when that is a shell. `/proc/<pid>/comm` keeps the script's own
-/// name, which is exactly the name that must not satisfy a service match.
+/// A client tool names the service it talks to. Like the collector check,
+/// use the program being run, including an interpreter's script argument.
 ///
 /// ClickHouse's multi-call binary is the one program argv[0] cannot decide: the
 /// vendor documents the subcommand form as well as the symlinks, and `clickhouse
 /// client` carries the same argv[0] and the same comm as `clickhouse server`, so
 /// only the subcommand separates a client session from the daemon.
-fn is_service_tool(pid: &str) -> bool {
-    read_cmdline_from(&format!("/proc/{pid}/cmdline"))
-        .is_some_and(|cmdline| cmdline_names_service_tool(&cmdline))
-}
-
-/// Pure core of [`is_service_tool`], assertable against a synthetic command
-/// line the way [`runtime_service_from_cmdline`] is.
 fn cmdline_names_service_tool(cmdline: &str) -> bool {
     let args: Vec<&str> = cmdline.split('\0').filter(|arg| !arg.is_empty()).collect();
     let Some(&program) = args.first() else {
@@ -2195,14 +2176,6 @@ fn is_generic_runtime(comm: &str) -> bool {
         comm,
         "java" | "python" | "python3" | "node" | "nodejs" | "ruby" | "beam.smp" | "erlang"
     )
-}
-
-/// Map a JVM/interpreter process to the concrete service it runs by scanning
-/// its cmdline (main class / jar / script). Returns a canonical service name
-/// that matches the has_process() checks used by rules and classification.
-fn detect_runtime_service(pid: &str) -> Option<String> {
-    let cmdline = read_cmdline_from(&format!("/proc/{pid}/cmdline"))?;
-    runtime_service_from_cmdline(&cmdline).map(str::to_string)
 }
 
 /// Markers mapped to canonical service names, most specific first.
@@ -4764,16 +4737,26 @@ mod tests {
         let pid = child.id().to_string();
         wait_for_cmdline(&pid, b"elasticsearch\xff");
 
-        let service = detect_runtime_service(&pid);
+        let args = read_cmdline_from(&format!("/proc/{pid}/cmdline"));
+        let service = args.as_deref().and_then(runtime_service_from_cmdline);
 
         child.kill().ok();
         child.wait().ok();
 
         assert_eq!(
-            service.as_deref(),
+            service,
             Some("elasticsearch"),
             "a raw argv byte must not hide the service the runtime runs"
         );
+    }
+
+    fn live_process_filtered(pid: &str) -> bool {
+        let comm = read_comm_from(&format!("/proc/{pid}/comm")).expect("live process name");
+        let mut procs = Vec::new();
+        record_process(&mut procs, comm, || {
+            read_cmdline_from(&format!("/proc/{pid}/cmdline"))
+        });
+        procs.is_empty()
     }
 
     /// An exporter's distinguishing suffix survives only in the command line
@@ -4796,7 +4779,7 @@ mod tests {
         let pid = exporter.id().to_string();
         wait_for_cmdline(&pid, b"postgres_exporter");
 
-        let helper = is_monitoring_helper(&pid);
+        let helper = live_process_filtered(&pid);
 
         exporter.kill().ok();
         exporter.wait().ok();
@@ -5613,8 +5596,8 @@ mod tests {
             .trim()
             .to_string();
 
-        let exporter_is_helper = is_monitoring_helper(&exporter_pid);
-        let service_is_helper = is_monitoring_helper(&service_pid);
+        let exporter_is_helper = live_process_filtered(&exporter_pid);
+        let service_is_helper = live_process_filtered(&service_pid);
         let comm_alone = is_monitoring_helper_name(&comm);
 
         exporter.kill().ok();
@@ -5723,7 +5706,7 @@ mod tests {
         let pid = child.id().to_string();
         wait_for_cmdline(&pid, b"exporter/postgres");
         let comm = read_comm_from(&format!("/proc/{pid}/comm"));
-        let filtered = is_monitoring_helper(&pid);
+        let filtered = live_process_filtered(&pid);
         child.kill().ok();
         child.wait().ok();
         fs::remove_dir_all(&root).ok();
