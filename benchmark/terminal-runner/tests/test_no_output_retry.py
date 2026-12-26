@@ -562,6 +562,43 @@ def test_invalid_payloads_keep_valid_metadata(runner: Any) -> None:
 
 
 @pytest.mark.parametrize(
+    "stale",
+    [{"payloads": [{"text": "TASK_COMPLETE"}]}, {"meta": {"aborted": True}}],
+)
+@pytest.mark.parametrize("same_stream", [True, False])
+def test_history_array_cannot_decide_the_turn(
+    runner: Any, stale: dict[str, Any], same_stream: bool
+) -> None:
+    history = json.dumps([stale], indent=2)
+    _, current, _ = _reply("```bash\nprintf second\n```")
+    log = f"[info] {history}\n"
+    turn = (0, log + current, "") if same_stream else (0, log, current)
+
+    result, calls = _run_loop(runner, [
+        _reply("```bash\nprintf first\n```"),
+        turn,
+        _reply("TASK_COMPLETE"),
+    ])
+
+    assert result["returncode"] == 0
+    assert len(calls) == 3
+    assert [row["command"] for row in result["harbor_executions"]] == [
+        "printf first", "printf second"
+    ]
+
+
+def test_history_array_alone_is_not_a_reply(runner: Any) -> None:
+    history = json.dumps([[{"payloads": [{"text": "TASK_COMPLETE"}]}]])
+    result, calls = _run_loop(runner, [
+        _reply("```bash\nprintf first\n```"),
+        (0, history, ""),
+    ])
+    assert len(calls) == 2
+    assert result["returncode"] != 0
+    assert "missing OpenClaw JSON reply" in result["stderr"]
+
+
+@pytest.mark.parametrize(
     "mode",
     ["stderr_warning", "stdout_warning_stderr_reply", "same_stream_warning"],
 )

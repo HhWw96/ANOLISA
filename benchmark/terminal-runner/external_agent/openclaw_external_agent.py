@@ -2124,27 +2124,28 @@ class OpenClawExternalAgent(BaseAgent):
 
         results: list[dict[str, Any]] = []
         decoder = json.JSONDecoder(strict=False)
+        # Decode a complete array as one log value so that a historical
+        # reply inside it cannot finish or abort the current turn.
+        container = re.compile(r"[\[{]")
         pos = 0
-        while True:
-            brace = cleaned.find("{", pos)
-            if brace == -1:
-                break
+        while match := container.search(cleaned, pos):
             try:
-                parsed, end = decoder.raw_decode(cleaned, brace)
+                parsed, end = decoder.raw_decode(cleaned, match.start())
             except json.JSONDecodeError:
-                pos = brace + 1
+                # A bracketed log prefix such as [info] is not JSON.
+                pos = match.end()
                 continue
             except (ValueError, RecursionError):
                 # Decoder limits (integer digits or nesting) can reject a
                 # whole log record. Do not promote its nested objects.
-                newline = cleaned.find("\n", brace)
+                newline = cleaned.find("\n", match.start())
                 if newline == -1:
                     break
                 pos = newline + 1
                 continue
             if isinstance(parsed, dict):
                 results.append(parsed)
-            pos = max(end, brace + 1)
+            pos = end
         return results
 
     @classmethod
