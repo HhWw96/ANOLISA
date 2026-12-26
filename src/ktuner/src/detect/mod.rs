@@ -1182,10 +1182,36 @@ fn read_disk_info() -> Result<Vec<DiskInfo>> {
 /// from, so the entry filter and the per-disk reads are assertable against a
 /// synthetic tree.
 pub(crate) fn read_disk_info_from(block_dir: &Path) -> Result<Vec<DiskInfo>> {
-    let mut disks = Vec::new();
+    // A diagnosis can still cover the rest of the host if sysfs is incomplete.
+    let Ok(entries) = fs::read_dir(block_dir) else {
+        return Ok(Vec::new());
+    };
+    Ok(disks_from_entries(block_dir, entries.flatten()))
+}
 
-    if let Ok(entries) = fs::read_dir(block_dir) {
-        for entry in entries.filter_map(|e| e.ok()) {
+/// List the devices KTuner recognizes, ordered by name, without gathering
+/// processes or evaluating tuning rules. Individual queue readings can be absent.
+///
+/// # Errors
+///
+/// Return the directory error if `/sys/block` cannot be opened or enumerated.
+pub fn disk_inventory() -> std::io::Result<Vec<DiskInfo>> {
+    disk_inventory_from(Path::new("/sys/block"))
+}
+
+fn disk_inventory_from(block_dir: &Path) -> std::io::Result<Vec<DiskInfo>> {
+    let entries = fs::read_dir(block_dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    let mut disks = disks_from_entries(block_dir, entries.into_iter());
+    disks.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    Ok(disks)
+}
+
+fn disks_from_entries(
+    block_dir: &Path,
+    entries: impl Iterator<Item = fs::DirEntry>,
+) -> Vec<DiskInfo> {
+    let mut disks: Vec<_> = entries
+        .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().to_string();
 
             // Storage that is not a disk of its own: loop is a file, ram and
@@ -1204,7 +1230,7 @@ pub(crate) fn read_disk_info_from(block_dir: &Path) -> Result<Vec<DiskInfo>> {
                 || name.starts_with("zram")
                 || name.starts_with("nbd")
             {
-                continue;
+                return None;
             }
 
             let dir = entry.path();
@@ -1217,7 +1243,7 @@ pub(crate) fn read_disk_info_from(block_dir: &Path) -> Result<Vec<DiskInfo>> {
             let hidden = read_disk_hidden(&dir.join("hidden"));
             let holders = read_disk_holders(&dir.join("holders"));
 
-            disks.push(DiskInfo {
+            Some(DiskInfo {
                 name,
                 disk_type,
                 scheduler,
@@ -1227,12 +1253,11 @@ pub(crate) fn read_disk_info_from(block_dir: &Path) -> Result<Vec<DiskInfo>> {
                 rq_affinity,
                 hidden,
                 holders,
-            });
-        }
-    }
-
+            })
+        })
+        .collect();
     resolve_md_array_types(&mut disks, block_dir);
-    Ok(disks)
+    disks
 }
 
 /// Re-type an `md*` array from the members that carry it.
@@ -3595,6 +3620,34 @@ mod tests {
             }
         }
         dir
+    }
+
+    #[test]
+    fn disk_listing_distinguishes_absent_empty_and_partial_readings() {
+        let root = device_tree(&[("loop0/", "")]);
+        assert!(disk_inventory_from(&root).unwrap().is_empty());
+        for disk in ["sdb", "sda"] {
+            let queue = root.join(disk).join("queue");
+            fs::create_dir_all(&queue).unwrap();
+            fs::write(queue.join("nr_requests"), "64\n").unwrap();
+            fs::write(queue.join("rq_affinity"), "bad\n").unwrap();
+        }
+        fs::write(root.join("sdb/queue/read_ahead_kb"), "0\n").unwrap();
+        let disks = disk_inventory_from(&root).unwrap();
+        assert_eq!(disks.len(), 2);
+        assert_eq!(disks[0].name, "sda");
+        assert_eq!(disks[1].name, "sdb");
+        assert_eq!(disks[0].read_ahead_kb, None);
+        assert_eq!(disks[1].read_ahead_kb, Some(0));
+        assert_eq!(disks[1].nr_requests, Some(64));
+        assert_eq!(disks[1].rq_affinity, None);
+
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            disk_inventory_from(&root).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(read_disk_info_from(&root).unwrap().is_empty());
     }
 
     #[test]

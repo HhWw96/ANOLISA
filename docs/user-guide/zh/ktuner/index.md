@@ -47,6 +47,20 @@ sudo install -o root -g root -m 755 target/release/ktuner /usr/local/bin/ktuner
 
 ---
 
+## 单独采集磁盘信息
+
+需要汇总队列读数时，运行下面的只读命令即可列出 KTuner 识别的磁盘。
+它无需 root 权限，也不会扫描进程或运行调优规则。
+
+```bash
+ktuner disks
+```
+
+在输出的 `disks` 数组中，`read_ahead_kb` 为 `0` 表示读到了零，
+为 `null` 表示未取得有效读数。计算平均值时应保留零，跳过 `null`。
+成功列出设备但没有匹配的磁盘时，数组为空。无法列出 `/sys/block` 时
+命令返回 `2`，此时应重试采集。
+
 ## 快速开始
 
 ```bash
@@ -192,6 +206,7 @@ sudo ktuner rollback --list --category net   # 预览同一集合
 
 | 命令 | Root | 作用 |
 |------|------|------|
+| `disks` | 否 | 只读磁盘清单 |
 | `check`、`why` | 否 | 只读诊断；绝不写内核 |
 | `tune --dry-run` | 否 | 预览改动，不写入 |
 | `tune`、`fix`、`rollback` | 是（`sudo`） | 写 `/proc/sys`；非 root 直接报错。`rollback --list` 只读但同样需要 root（ledger 是 0700 root 目录下的 0600 文件） |

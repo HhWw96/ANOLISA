@@ -196,6 +196,13 @@ sudo ktuner rollback --list --category net   # 预览同一集合
 {"counts": {"cpu": 0, "high_confidence": 0, "io": 0, "memory": 0, "network": 0, "performance": 0, "security": 0, "writable": 0}, "environment": "物理机/虚拟机", "predicted_score": 30, "recommendations": [], "score": 30, "services": [], "system": {"cpu_cores": 12, "cpu_cores_host": 12, "cpu_model": "AMD Ryzen 9 7945HX with Radeon Graphics", "disks": [{"available_schedulers": ["none", "mq-deadline", "kyber"], "hidden": false, "holders": [], "name": "sdd", "nr_requests": 950, "read_ahead_kb": 128, "rq_affinity": 1, "scheduler": "none", "type": "HDD"}, {"available_schedulers": ["none", "mq-deadline", "kyber"], "hidden": false, "holders": [], "name": "sdb", "nr_requests": 950, "read_ahead_kb": 128, "rq_affinity": 1, "scheduler": "none", "type": "HDD"}], "kernel": "6.6.87.2-microsoft-standard-WSL2", "memory_gb": 11, "memory_gb_host": 11, "network": [{"name": "eth0", "speed_mbps": 10000}], "numa_nodes": 1, "os_distro": "Ubuntu 24.04.3 LTS"}, "total_checked": 208, "unmatched_only": ["no_such_ktuner_param"], "workload": "mixed"}
 ```
 
+### disks 输出
+
+`ktuner disks` 只列出 KTuner 识别的磁盘。输出包含按设备名排序的 `disks` 数组。
+`nr_requests`、`read_ahead_kb` 和 `rq_affinity` 未能读取或解析时为 `null`，
+实际读到的零仍为 `0`。`check` 的这三个字段仍使用原有的数字格式。
+成功时退出码为 `0`，无法枚举 `/sys/block` 时向标准错误输出 JSON 并返回 `2`。
+
 ### why 输出
 
 `ktuner why <param>` 解释一个参数。规则给出推荐的参数携带 `check` 对同一参数发布的
