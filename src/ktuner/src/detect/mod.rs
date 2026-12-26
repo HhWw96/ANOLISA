@@ -41,10 +41,25 @@ mod java_application_argument_regressions {
     }
 
     #[test]
-    fn non_java_runtime_matching_keeps_its_existing_behavior() {
+    fn script_arguments_do_not_name_a_service() {
+        for cmdline in [
+            "node\0/opt/app/server.js\0kafka",
+            "/usr/bin/nodejs\0/opt/app/server.js\0-jar\0kafka-3.1.jar\0",
+            "python3\0/opt/demo worker.py\0--backend\0elasticsearch\0",
+            "python\0/opt/app/report.py\0--config\0/tmp/solr.json",
+            "ruby\0/opt/app/worker.rb\0--\0zookeeper",
+        ] {
+            assert_eq!(runtime_service_from_cmdline(cmdline), None, "{cmdline:?}");
+        }
+    }
+
+    #[test]
+    fn script_names_keep_their_identity_before_application_arguments() {
         for (cmdline, expected) in [
             ("python3\0/opt/app/spark.py", Some("spark")),
-            ("node\0/opt/app/server.js\0kafka", Some("kafka")),
+            ("python3\0/opt/app/spark.py\0kafka", Some("spark")),
+            ("node\0/opt/app/kafka.js\0elasticsearch", Some("kafka")),
+            ("ruby\0/opt/app/kafka.rb\0elasticsearch", Some("kafka")),
             ("python3\0/opt/app/sparklesh-report.py", None),
         ] {
             assert_eq!(runtime_service_from_cmdline(cmdline), expected);
@@ -2384,8 +2399,19 @@ const RUNTIME_SERVICE_MARKERS: &[(&str, &str)] = &[
 /// only as a whole consecutive run of name tokens, so `sparklesh` or
 /// `etcdbackup` no longer satisfy `spark`/`etcd`.
 fn runtime_service_from_cmdline(cmdline: &str) -> Option<&'static str> {
-    // Java exposes one entrypoint; retain the existing candidate scan for
-    // other runtimes whose launch contracts differ.
+    // A recognized script is the only service candidate. Its arguments
+    // belong to the application, even if they name another service.
+    let program = cmdline.split('\0').next()?;
+    let cmdline = match program.rsplit('/').next()? {
+        "python" | "python3" | "node" | "nodejs" | "ruby" => {
+            let argv: Vec<_> = cmdline.split_terminator('\0').collect();
+            interpreter_script(program, &argv)
+                .filter(|path| !path.is_empty())
+                .unwrap_or(cmdline)
+        }
+        _ => cmdline,
+    };
+
     let mut candidates: Vec<&str> = Vec::new();
     let nonempty: fn(&&str) -> bool = |value| !value.is_empty();
     let mut args = cmdline.split('\0').filter(nonempty);
