@@ -6146,14 +6146,9 @@ const SYS_CLASS_BLOCK: &str = "/sys/class/block";
 /// members' flags (v6.6 drivers/md/dm-table.c:1821 and :1984-1987) and would
 /// therefore read a virtual disk that reports rotational=1 as an HDD.
 ///
-/// A swap file prints a path instead of a device name, so it resolves through
-/// `stat()` — the device its filesystem sits on — and
-/// `/sys/dev/block/<major>:<minor>`, the block device that device number
-/// names, which then resolves like a device field above (see
-/// [`swap_file_on_a_rotational_disk`]). Anything else — a zram node, a `/dev/mapper/<name>` alias, a file
-/// on a filesystem whose device number has no entry in the block-device tree —
-/// resolves to no device and is left alone, so a medium this host cannot see
-/// keeps today's advice instead of losing it.
+/// A swap file can sit under `/dev`, and a block device can be mounted
+/// over another disk's name. Prefer the identity from [`swap_device_dir`].
+/// Only a partition row has a device name to fall back on.
 ///
 /// Read as bytes, like [`swap_configured`]: one area whose path is not UTF-8
 /// would fail a strict decode of the whole table, and "no rotational area"
@@ -6173,20 +6168,45 @@ fn swap_on_a_rotational_disk_at(
         return false;
     };
     content.split(|&byte| byte == b'\n').skip(1).any(|line| {
-        let Some(area) = line.split(|byte: &u8| byte.is_ascii_whitespace()).next() else {
+        let mut fields = line
+            .split(|&b| matches!(b, b' ' | b'\t'))
+            .filter(|field| !field.is_empty());
+        let (Some(filename), Some(kind)) = (fields.next(), fields.next()) else {
             return false;
         };
-        match area.strip_prefix(b"/dev/") {
-            Some(name) => device_on_a_rotational_disk(info, name, sys_class_block, STACK_DEPTH)
-                .unwrap_or(false),
-            None => swap_file_on_a_rotational_disk(
-                info,
-                Path::new(OsStr::from_bytes(area)),
-                sys_dev_block,
-                sys_class_block,
-            ),
-        }
+        let area = decode_swap_filename(filename);
+        let dir = swap_device_dir(Path::new(OsStr::from_bytes(&area)), kind, sys_dev_block);
+        let fallback = match kind {
+            b"partition" => area.strip_prefix(b"/dev/"),
+            _ => None,
+        };
+        swap_path_on_a_rotational_disk(info, dir.as_deref(), fallback, sys_class_block)
     })
+}
+
+/// Read the filename column emitted by Linux swap_show (mm/swapfile.c).
+/// Split before decoding: spaces and tabs separate fields, while carriage
+/// returns and form feeds can be literal filename bytes. Decode only the
+/// four escapes produced by mangle_path, once, without a UTF-8 round trip.
+fn decode_swap_filename(mut field: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    use std::borrow::Cow;
+
+    if !field.contains(&b'\\') {
+        return Cow::Borrowed(field);
+    }
+    let mut path = Vec::with_capacity(field.len());
+    while !field.is_empty() {
+        let (byte, rest) = match field {
+            [b'\\', b'0', b'4', b'0', rest @ ..] => (b' ', rest),
+            [b'\\', b'0', b'1', b'1', rest @ ..] => (b'\t', rest),
+            [b'\\', b'0', b'1', b'2', rest @ ..] => (b'\n', rest),
+            [b'\\', b'1', b'3', b'4', rest @ ..] => (b'\\', rest),
+            _ => (field[0], &field[1..]),
+        };
+        path.push(byte);
+        field = rest;
+    }
+    Cow::Owned(path)
 }
 
 /// How many stacked devices [`device_on_a_rotational_disk`] follows below a swap
@@ -6254,11 +6274,23 @@ fn disk_backs_the_device(disk: &DiskInfo, name: &[u8]) -> bool {
         })
 }
 
-/// Whether the file at `area` lives on a rotational disk: the file's `st_dev`
-/// is the device its filesystem sits on, and `/sys/dev/block/<major>:<minor>`
-/// is the block device that number belongs to.
-///
-/// That device resolves like a `/dev` area, against the inventory and down its
+/// Resolve the swap area's device number via `/sys/dev/block/<major>:<minor>`.
+/// A regular file uses its filesystem's device (`st_dev`). A block node uses
+/// the device it represents (`st_rdev`), even when mounted over another file.
+fn swap_device_dir(area: &Path, kind: &[u8], sys_dev_block: &Path) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::FileTypeExt;
+
+    let metadata = std::fs::metadata(area).ok()?;
+    let dev = match kind {
+        b"file" if metadata.is_file() => metadata.dev(),
+        b"partition" if metadata.file_type().is_block_device() => metadata.rdev(),
+        _ => return None,
+    };
+    let number = format!("{}:{}", libc::major(dev), libc::minor(dev));
+    std::fs::canonicalize(sys_dev_block.join(number)).ok()
+}
+
+/// Resolve a device against the inventory and down its
 /// `slaves` ([`device_on_a_rotational_disk`]), so a file on an LV takes the
 /// medium of the disks under the LV. Reading the mapper node's own
 /// `rotational` instead let dm's derived flag (v6.6
@@ -6268,25 +6300,18 @@ fn disk_backs_the_device(disk: &DiskInfo, name: &[u8]) -> bool {
 /// a loop device, say — keeps the earlier reading: its own `queue/rotational`
 /// through the inventory's detector, a partition through its whole disk.
 ///
-/// `false` when anything in that chain is missing — a file that no longer
-/// exists, a filesystem on a device number the tree has no entry for (tmpfs,
-/// overlayfs), an unreadable attribute — so the caller keeps today's advice.
-fn swap_file_on_a_rotational_disk(
+/// If the node or the device-number tree is not visible, keep the original
+/// partition lookup by name. An unresolved area keeps today's advice.
+fn swap_path_on_a_rotational_disk(
     info: &SystemInfo,
-    area: &Path,
-    sys_dev_block: &Path,
+    dir: Option<&Path>,
+    fallback: Option<&[u8]>,
     sys_class_block: &Path,
 ) -> bool {
-    let Ok(metadata) = std::fs::metadata(area) else {
-        return false;
-    };
-    let dev = metadata.dev();
-    let Ok(dir) = std::fs::canonicalize(sys_dev_block.join(format!(
-        "{}:{}",
-        libc::major(dev),
-        libc::minor(dev)
-    ))) else {
-        return false;
+    let Some(dir) = dir else {
+        return fallback
+            .and_then(|name| device_on_a_rotational_disk(info, name, sys_class_block, STACK_DEPTH))
+            .unwrap_or(false);
     };
     let Some(name) = dir.file_name() else {
         return false;
@@ -6302,14 +6327,14 @@ fn swap_file_on_a_rotational_disk(
         let Some(parent) = dir.parent() else {
             return false;
         };
-        parent.to_path_buf()
+        parent
     } else {
         dir
     };
     let Some(name) = disk_dir.file_name() else {
         return false;
     };
-    detect_disk_type(&disk_dir, &name.to_string_lossy()) == DiskType::HDD
+    detect_disk_type(disk_dir, &name.to_string_lossy()) == DiskType::HDD
 }
 
 fn eval_rmem_default(info: &SystemInfo, recs: &mut Vec<Recommendation>) -> usize {
@@ -20559,12 +20584,49 @@ mod tests {
             "a device number the tree has no entry for keeps today's advice"
         );
 
+        // A device alias no longer pointing to a block device must not
+        // inherit the medium of the filesystem hosting the alias.
+        std::fs::write(
+            &swaps,
+            format!("Filename Type\n{} partition\n", file.display()),
+        )
+        .unwrap();
+        assert!(
+            !gate(&on_hdd),
+            "used the alias's filesystem for a partition"
+        );
+        std::fs::write(&swaps, format!("Filename Type\n{} file\n", file.display())).unwrap();
+
         // A file that no longer exists cannot be resolved either.
         std::fs::remove_file(&file).unwrap();
         assert!(
             !gate(&on_hdd),
             "an area whose file is gone keeps today's advice"
         );
+
+        // Reuse the same device number for paths as swap_show prints them.
+        // A literal "\040" in the filename must survive one decoding pass.
+        for (actual, printed) in [
+            (b"page file".as_slice(), br"page\040file".as_slice()),
+            (b"a\tb\nc", br"a\011b\012c"),
+            (br"swap\040", br"swap\134040"),
+            (b"\xff \r\x0c", b"\xff\\040\r\x0c"),
+        ] {
+            let path = dir.join(OsStr::from_bytes(actual));
+            std::fs::write(&path, b"swap").unwrap();
+            let row = [
+                b"Filename Type Size Used Priority\n".as_slice(),
+                dir.as_os_str().as_bytes(),
+                b"/",
+                printed,
+                b" file 4096 0 -2\n",
+            ]
+            .concat();
+            std::fs::write(&swaps, row).unwrap();
+            assert!(gate(&on_hdd), "lost rotational swap file {path:?}");
+            assert!(!gate(&on_a_partition));
+            std::fs::remove_file(path).unwrap();
+        }
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -20613,13 +20675,33 @@ mod tests {
             info.disks.push(disk);
         }
 
-        let gate = |area: &str| {
+        // A bind mount can expose one device under another disk's name.
+        // The kernel identity wins in either direction, including for an LV.
+        for (resolved, printed, rotational) in [
+            ("sdb", "vda", true),
+            ("vda", "sdb", false),
+            ("dm-1", "vda", true),
+            ("dm-5", "sdb", false),
+        ] {
+            assert_eq!(
+                swap_path_on_a_rotational_disk(
+                    &info,
+                    Some(&class.join(resolved)),
+                    Some(printed.as_bytes()),
+                    &class,
+                ),
+                rotational,
+                "{resolved} mounted on /dev/{printed}"
+            );
+        }
+
+        let gate = |area: &str, kind: &str| {
             let swaps = dir.join("swaps");
             std::fs::write(
                 &swaps,
                 format!(
                     "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n\
-                     {area}                                partition\t16776188\t0\t\t-2\n"
+                     {area}                                {kind}\t16776188\t0\t\t-2\n"
                 ),
             )
             .unwrap();
@@ -20630,6 +20712,8 @@ mod tests {
                 &class,
             )
         };
+        // A file under /dev can share a name with a device in the inventory.
+        assert!(!gate("/dev/dm-1", "file"), "treated a file as a mapper");
         for (area, expected, why) in [
             ("/dev/dm-1", true, "an LV on a rotational disk's partition"),
             ("/dev/dm-2", true, "a mapper node stacked on that LV"),
@@ -20644,7 +20728,7 @@ mod tests {
             ("/dev/dm-9", false, "a device the tree does not list"),
             ("/dev/zram0", false, "a device with no slaves directory"),
         ] {
-            assert_eq!(gate(area), expected, "{why}: {area}");
+            assert_eq!(gate(area, "partition"), expected, "{why}: {area}");
         }
 
         std::fs::remove_dir_all(&dir).ok();

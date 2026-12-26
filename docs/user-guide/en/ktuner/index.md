@@ -12,6 +12,15 @@ It is designed to be driven by cosh and other ANOLISA-compatible agents as a too
 
 Disk `rq_affinity` advice respects `threadirqs` boot parameters and PREEMPT_RT. Quoted parameter values do not introduce flags or a `--` separator; parameters after the actual separator are arguments to init.
 
+On a host with both SSDs and hard disks, `ktuner check` withholds
+`vm.page-cluster=0` if it can trace any active swap area to a rotational
+disk. This includes swap files with spaces or backslashes in their names.
+KTuner decodes the filename and reads the type from `/proc/swaps` so a
+file mounted under `/dev` still resolves through its filesystem and a
+block device resolves through its device number even when mounted over
+another disk's name. If the number cannot be resolved, KTuner still
+tries the device name for a partition row.
+
 ---
 
 ## Installation
