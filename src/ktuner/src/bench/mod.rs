@@ -32,8 +32,11 @@ fn is_tmpfs(dir: &str) -> bool {
     unsafe {
         let mut buf: libc::statfs = std::mem::zeroed();
         if libc::statfs(c.as_ptr(), &mut buf) == 0 {
-            let t = buf.f_type & 0xffff_ffff;
-            return t == 0x0102_1994 /* TMPFS_MAGIC */ || t == 0x8584_58f6u32 as i64 /* RAMFS_MAGIC */;
+            // Linux exposes f_type as a signed or unsigned word depending
+            // on the libc and ABI. Compare the low 32 bits in either case.
+            const TMPFS_MAGIC: u32 = 0x0102_1994;
+            const RAMFS_MAGIC: u32 = 0x8584_58f6;
+            return matches!(buf.f_type as u32, TMPFS_MAGIC | RAMFS_MAGIC);
         }
     }
     false
