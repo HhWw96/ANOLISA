@@ -1974,13 +1974,65 @@ fn cmdline_names_helper<'a>(args: impl Iterator<Item = &'a str>) -> bool {
         // config.yaml` is the Prometheus JMX exporter's documented standalone
         // form — a collector whose jar carries no "exporter" token, which is
         // how a metrics-only host kept being detected as a Java workload.
-        return args
-            .iter()
-            .position(|a| *a == "-jar")
-            .and_then(|i| args.get(i + 1))
-            .is_some_and(|&jar| jvm_jar_names_helper(jar));
+        return java_launch_jar(&args[1..]).is_some_and(jvm_jar_names_helper);
     }
     false
+}
+
+/// Only a launcher -jar names the program. A main class, source file or
+/// module owns all subsequent arguments, even a second launch command.
+fn java_launch_jar<'a>(options: &[&'a str]) -> Option<&'a str> {
+    let mut args = options.iter().copied();
+    let mut expand_files = true;
+    while let Some(arg) = args.next() {
+        if arg == "-jar" {
+            return args.next();
+        }
+        if matches!(arg, "-m" | "--module") || arg.starts_with("--module=") {
+            return None;
+        }
+        if arg == "--disable-@files" {
+            expand_files = false;
+        }
+        let word = if runtime_option_takes_value(arg, true) {
+            args.next()?
+        } else {
+            arg
+        };
+        if expand_files && is_argument_file(word) {
+            // An unexpanded @file may supply part of the launch command.
+            // Keep the existing literal -jar search for the uncertain tail.
+            args.find(|&a| a == "-jar")?;
+            return args.next();
+        }
+        if !arg.starts_with('-') {
+            return None;
+        }
+    }
+    None
+}
+
+fn is_argument_file(value: &str) -> bool {
+    value.len() > 1 && value.starts_with('@') && !value.starts_with("@@")
+}
+
+// Keep the class-path options in the legacy unbound runtime scan too.
+fn runtime_option_takes_value(arg: &str, bound_java_entrypoint: bool) -> bool {
+    matches!(arg, "-cp" | "-classpath" | "--class-path")
+        || (bound_java_entrypoint
+            && matches!(
+                arg,
+                "-p" | "--module-path"
+                    | "--upgrade-module-path"
+                    | "--add-modules"
+                    | "--limit-modules"
+                    | "--add-exports"
+                    | "--add-opens"
+                    | "--add-reads"
+                    | "--patch-module"
+                    | "--enable-native-access"
+                    | "--source"
+            ))
 }
 
 /// Whether `program` (an argv[0]) is a shell that a script file is run under.
@@ -2398,8 +2450,6 @@ fn runtime_service_from_cmdline(cmdline: &str) -> Option<&'static str> {
     }
     let mut bound_java_entrypoint = is_java;
     let mut argument_files_enabled = true;
-    let is_argument_file =
-        |value: &str| value.len() > 1 && value.starts_with('@') && !value.starts_with("@@");
     while let Some(arg) = args.next() {
         if bound_java_entrypoint && arg == "--disable-@files" {
             argument_files_enabled = false;
@@ -2433,24 +2483,7 @@ fn runtime_service_from_cmdline(cmdline: &str) -> Option<&'static str> {
         } else if bound_java_entrypoint && arg.starts_with("--module=") {
             candidates.push(&arg["--module=".len()..]);
             break;
-        } else if arg == "-cp"
-            || arg == "-classpath"
-            || arg == "--class-path"
-            || (bound_java_entrypoint
-                && matches!(
-                    arg,
-                    "-p" | "--module-path"
-                        | "--upgrade-module-path"
-                        | "--add-modules"
-                        | "--limit-modules"
-                        | "--add-exports"
-                        | "--add-opens"
-                        | "--add-reads"
-                        | "--patch-module"
-                        | "--enable-native-access"
-                        | "--source"
-                ))
-        {
+        } else if runtime_option_takes_value(arg, bound_java_entrypoint) {
             // Search paths and JVM option values describe the launch
             // environment, not the application entrypoint.
             if let Some(value) = args.next() {
@@ -5796,6 +5829,45 @@ mod tests {
                 !cmdline_names_service_tool(daemon),
                 "{daemon:?} is not a service tool"
             );
+        }
+    }
+
+    #[test]
+    fn java_application_arguments_do_not_launch_a_collector() {
+        for entry in [
+            "kafka.Kafka",
+            "-cp\0.\0kafka.Kafka\0Report",
+            "--class-path\0\0Report",
+            "--source\x0021\0Report.java",
+            "-m\0app/Report",
+            "--module\0app/Report",
+            "--module=app/Report",
+            "-jar\0app.jar",
+        ] {
+            let line = format!("java\0{entry}\0-jar\0jmx_prometheus_httpserver.jar\0");
+            assert!(!cmdline_names_helper(line.split('\0')), "{line:?}");
+        }
+        assert!(!cmdline_names_helper(
+            "java\0Report\0-jar\0kafka_exporter.jar".split('\0')
+        ));
+    }
+
+    #[test]
+    fn java_jar_must_be_a_launcher_option_to_identify_a_collector() {
+        // Only the launcher operand identifies a collector. Here the class
+        // path names a directory and the application receives the jar name.
+        assert!(!cmdline_names_helper(
+            "java\0-cp\0./-jar\0jmx_prometheus.Kafka\0-jar\0kafka_exporter.jar".split('\0')
+        ));
+        for prefix in [
+            "-cp\0./-jar",
+            "-classpath\0",
+            "--module-path\0mods\0--add-modules\0app",
+            "-Dapp=Report",
+            "@vm.options",
+        ] {
+            let line = format!("java\0{prefix}\0-jar\0kafka_exporter.jar\0Report");
+            assert!(cmdline_names_helper(line.split('\0')), "{line:?}");
         }
     }
 
