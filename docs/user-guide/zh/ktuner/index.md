@@ -85,6 +85,10 @@ sudo ktuner rollback --category net   # 只恢复账本中该分类的条目
 sudo ktuner rollback --list --category net   # 预览同一集合
 ```
 
+运行 `ktuner check --only vm.page-cluster` 可以查看交换区预读建议。
+如果交换卷同时使用一整块 SSD 和机械盘上的分区，KTuner 在底层设备中
+识别出机械盘后，就不会建议将 `vm.page-cluster` 设为 0。
+
 `sudo ktuner fix <param> --dry-run` 以与 `tune --dry-run` 相同的形态预览这一次
 单参数写入（`dry_run`、`status`、`blocked`、`would_apply`、`would_skip`，
 写入会清零互斥孪生时两者都会多出 `would_clear`），不写入任何东西并以 `0` 退出，

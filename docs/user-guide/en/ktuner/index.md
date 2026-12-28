@@ -87,6 +87,11 @@ sudo ktuner rollback --category net   # restore only the recorded entries of thi
 sudo ktuner rollback --list --category net   # preview that same set
 ```
 
+Use `ktuner check --only vm.page-cluster` to check swap readahead. For a
+swap volume spanning a whole SSD and an HDD partition, KTuner withholds
+the recommendation to set `vm.page-cluster` to 0 when it can identify
+the rotational member in the volume's backing devices.
+
 `sudo ktuner fix <param> --dry-run` previews that one write in the same shape
 as `tune --dry-run` (`dry_run`, `status`, `blocked`, `would_apply`,
 `would_skip`, plus `would_clear` on either preview when a write zeroes a
