@@ -160,11 +160,13 @@ fn analyze_session_logs(dir: &Path, profile: &mut UserProfile) -> Result<()> {
                 }
             }
 
-            // Track edited files
-            if tool == "mem_edit" || tool == "mem_write" {
-                if !path_str.is_empty() {
-                    *edited_files.entry(path_str.to_string()).or_insert(0) += 1;
-                }
+            // Failed attempts count toward tool usage, but do not change a file.
+            // Preserve the existing behavior for rows without an outcome.
+            if matches!(tool, "mem_edit" | "mem_write")
+                && !path_str.is_empty()
+                && entry.get("ok").is_none_or(|ok| ok.as_bool() == Some(true))
+            {
+                *edited_files.entry(path_str.to_string()).or_insert(0) += 1;
             }
         }
     }
@@ -410,6 +412,60 @@ mod tests {
         let content = "Just plain text.";
         let body = extract_body(content);
         assert_eq!(body, "Just plain text.");
+    }
+
+    #[test]
+    fn failed_file_calls_do_not_count_as_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rows = String::new();
+        for (tool, path, success) in [
+            ("mem_edit", "absent.md", false),
+            ("mem_edit", "absent.md", false),
+            ("mem_edit", "absent.md", false),
+            ("mem_write", "draft.md", true),
+            ("mem_write", "draft.md", false),
+            ("mem_write", "draft.md", false),
+            ("mem_write", "active.md", true),
+            ("mem_edit", "active.md", true),
+            ("mem_edit", "active.md", false),
+            ("mem_write", "active.md", true),
+        ] {
+            let mut entry = AuditEntry::new(tool).path(path);
+            if !success {
+                entry = entry.error("no change");
+            }
+            rows.push_str(&serde_json::to_string(&entry).unwrap());
+            rows.push('\n');
+        }
+        std::fs::write(dir.path().join("actions.jsonl"), rows).unwrap();
+
+        let mut profile = UserProfile::default();
+        analyze_session_logs(dir.path(), &mut profile).unwrap();
+
+        assert_eq!(profile.tool_calls_analyzed, 10);
+        assert_eq!(profile.preferences.len(), 2);
+        assert_eq!(profile.context.len(), 1);
+        let file = &profile.context[0];
+        assert_eq!(file.description, "actively working on: active.md");
+        assert_eq!(file.evidence_count, 3);
+    }
+
+    #[test]
+    fn missing_file_outcome_is_distinct_from_an_invalid_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = concat!(
+            "{\"tool\":\"mem_write\",\"path\":\"notes.md\"}\n",
+            "{\"tool\":\"mem_edit\",\"path\":\"notes.md\",\"ok\":\"false\"}\n",
+        )
+        .repeat(3);
+        std::fs::write(dir.path().join("actions.jsonl"), rows).unwrap();
+
+        let mut profile = UserProfile::default();
+        analyze_session_logs(dir.path(), &mut profile).unwrap();
+
+        assert_eq!(profile.tool_calls_analyzed, 6);
+        assert_eq!(profile.context.len(), 1);
+        assert_eq!(profile.context[0].evidence_count, 3);
     }
 
     #[test]
