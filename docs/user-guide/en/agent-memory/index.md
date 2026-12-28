@@ -141,6 +141,10 @@ RPM uses `/usr/share/anolisa/mcp-servers/agent-memory.json`.
 
 ### OpenClaw
 
+When a prompt contains just two Han characters, such as `花名`, the plugin
+searches memory before building the prompt. It ignores surrounding whitespace.
+A single Han character or a short reply such as `OK` still skips automatic recall.
+
 For a source installation for your user, register the plugin with this
 command instead of the RPM path shown below:
 

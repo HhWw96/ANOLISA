@@ -222,7 +222,12 @@ export default definePluginEntry({
       ) => {
         try {
           const userMessage = event.prompt;
-          if (!userMessage || userMessage.trim().length < 3) return;
+          if (!userMessage) return;
+          const trimmed = userMessage.trim();
+          // BM25 can match two Han characters. A UTF-16 length check alone
+          // would admit "𠮷野" but skip "花名".
+          const hanPair = /^\p{Unified_Ideograph}{2}$/u.test(trimmed);
+          if (trimmed.length < 3 && !hanPair) return;
 
           // BM25 keyword search performs poorly on long natural-language
           // prompts: stopwords dilute TF-IDF signal so no document reaches
@@ -231,7 +236,7 @@ export default definePluginEntry({
           // candidate, and merge the results so that no topic is
           // silently dropped by an early-break optimisation.  See
           // keyword-extract.ts for the extraction and rank-fusion contract.
-          const queryCandidates = buildRecallQueries(userMessage);
+          const queryCandidates = buildRecallQueries(hanPair ? trimmed : userMessage);
 
           const ranking = new RecallRankFusion();
 
