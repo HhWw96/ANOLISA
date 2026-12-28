@@ -144,6 +144,32 @@ describe("McpStdioClient", () => {
     await client.stop();
   });
 
+  it("keeps fragments separate until a delimiter and joins only the first line", () => {
+    const client = new McpStdioClient(cfg) as unknown as {
+      handleData(chunk: string, fragments: string[]): void;
+      handleResponse(message: unknown): void;
+    };
+    const replies: unknown[] = [];
+    client.handleResponse = (message) => replies.push(message);
+    const fragments: string[] = [];
+    const feed = (chunk: string) => client.handleData(chunk, fragments);
+
+    const prefix = '{"id":1,"result":"';
+    feed(prefix);
+    feed("笔记");
+    feed("👍");
+    assert.deepEqual(fragments, [prefix, "笔记", "👍"]);
+    assert.deepEqual(replies, []);
+
+    feed('"}\r\n\nlog line\n{"id":2}\n{"id":');
+    assert.deepEqual(replies, [{ id: 1, result: "笔记👍" }, { id: 2 }]);
+    assert.deepEqual(fragments, ['{"id":']);
+    feed("3}");
+    feed("\n");
+    assert.deepEqual(replies[2], { id: 3 });
+    assert.deepEqual(fragments, []);
+  });
+
   it("restarts after the previous worker left a partial stdout frame", async (context) => {
     const directory = await mkdtemp(join(tmpdir(), "memory-partial-frame-"));
     const binaryPath = join(directory, "mcp-server");
