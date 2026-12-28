@@ -204,37 +204,31 @@ pub fn log(root: &Path, limit: usize, path: Option<&str>) -> Result<Vec<LogEntry
 }
 
 fn commit_touches_path(repo: &Repository, commit: &git2::Commit, path: &Path) -> bool {
-    let tree = match commit.tree() {
-        Ok(t) => t,
-        Err(_) => return false,
+    // Match Path equality (including redundant separators and interior ".")
+    // without diffing the rest of the mount for every commit we visit.
+    let path: std::path::PathBuf = path.components().collect();
+    let file_at = |revision: &git2::Commit<'_>| {
+        let tree = repo.find_tree(revision.tree_id())?;
+        match tree.get_path(&path) {
+            // A directory is not a file hit. Treating it as absent still
+            // records both sides of a file/directory replacement.
+            Ok(entry) if entry.kind() == Some(git2::ObjectType::Tree) => Ok(None),
+            Ok(entry) => Ok(Some((entry.id(), entry.filemode()))),
+            Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     };
-    let parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
 
-    let diff = match parent_tree.as_ref() {
-        Some(pt) => repo.diff_tree_to_tree(Some(pt), Some(&tree), None),
-        None => repo.diff_tree_to_tree(None, Some(&tree), None),
+    let Ok(current) = file_at(commit) else {
+        return false;
     };
-    let diff = match diff {
-        Ok(d) => d,
-        Err(_) => return false,
-    };
-
-    let mut hit = false;
-    let _ = diff.foreach(
-        &mut |delta, _| {
-            let p = delta.new_file().path().or_else(|| delta.old_file().path());
-            if let Some(p) = p {
-                if p == path {
-                    hit = true;
-                }
-            }
-            true
-        },
-        None,
-        None,
-        None,
-    );
-    hit
+    if commit.parent_count() == 0 {
+        return current.is_some();
+    }
+    commit
+        .parent(0)
+        .and_then(|parent| file_at(&parent))
+        .is_ok_and(|previous| previous != current)
 }
 
 /// Restore `path` in the working tree to its content at HEAD.
@@ -435,6 +429,51 @@ mod tests {
         let entries = log(tmp.path(), 10, None).unwrap();
         assert!(entries.len() >= 2);
         assert_eq!(entries[0].summary, "v2");
+    }
+
+    #[test]
+    fn file_history_tracks_modes_and_file_directory_transitions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        let name = "notes/plan[1].md";
+        let file = root.join(name);
+        std::fs::create_dir(root.join("notes")).unwrap();
+        std::fs::write(&file, "v1").unwrap();
+        init(root).unwrap();
+        let record = |summary| commit_all(root, summary).unwrap().unwrap();
+        let initial = log(root, 1, None).unwrap()[0].hash.clone();
+
+        std::fs::write(root.join("notes/plan1.md"), "unrelated").unwrap();
+        record("sibling");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mode = record("mode only");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(file.join("child"), "v1").unwrap();
+        let removed = record("file to directory");
+        std::fs::write(file.join("child"), "v2").unwrap();
+        record("descendant");
+        std::fs::remove_file(file.join("child")).unwrap();
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, "v2").unwrap();
+        let added = record("directory to file");
+
+        let mut expected = vec![initial, mode, removed, added];
+        expected.sort();
+        for path in [name, "notes//./plan[1].md/"] {
+            let mut ids: Vec<_> = log(root, 20, Some(path))
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.hash)
+                .collect();
+            ids.sort();
+            assert_eq!(ids, expected);
+        }
+        for path in ["notes", "notes/*.md", "notes/missing.md"] {
+            assert!(log(root, 20, Some(path)).unwrap().is_empty());
+        }
     }
 
     #[test]
