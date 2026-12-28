@@ -160,11 +160,15 @@ sudo ktuner rollback --list --category net   # 预览同一集合
 列出每块磁盘的全部九个已采集字段——其中 `hidden`、`holders`、
 `available_schedulers` 正是磁盘规则的门槛，因此「某条建议为什么没出现」
 可以直接从报告里解释——`network` 则是每个网卡的 `name`/`speed_mbps`，
-`speed_mbps: 0` 表示速率未知，不是零。`cpu_cores` 与 `memory_gb` 是规则
-用于缩放的生效值，会被约束进程的 cgroup 限额夹紧；`cpu_cores_host` 与
-`memory_gb_host` 是宿主本身的值——没有限额约束时两者相等，有限额时宿主值
-更大。本页的示例把 `disks` 与 `network` 截短了；真实报告会列出读到的每一块
-磁盘和网卡。
+`speed_mbps: 0` 表示速率未知。本页的示例缩短了 `disks` 与 `network`，
+实际报告会列出读到的每一块磁盘和网卡。
+
+规则使用的 `cpu_cores` 和 `memory_gb` 会受 cgroup 限额约束。
+CPU 亲和性也会限制 `cpu_cores`。例如，在一台 8 核主机上，如果配额允许，
+将 ktuner 绑定到 CPU 0 和 7 时，报告会显示 2 个可用核。
+要反映工作负载的限制，请让 ktuner 使用相同的 CPU 亲和性。
+读取不到允许的 CPU 列表时，仍按宿主核数和 cgroup 限额计算。
+宿主读数 `cpu_cores_host` 和 `memory_gb_host` 保持不变。
 
 `--category` 可重复：每个值各自保留其分类（名称与从前相同），展示的条目
 是所给分类的并集，因此 `check --category net --category mem` 一次覆盖两者

@@ -171,9 +171,8 @@ pub struct SystemInfo {
     pub os_distro: String,
     pub cpu_model: String,
     pub cpu_cores: usize,
-    /// The host's own processors, before the cgroup CPU limit: what
-    /// /proc/cpuinfo counts. Equal to `cpu_cores` unless a cgroup limit binds
-    /// below it; the rules scale by `cpu_cores`.
+    /// Processors in /proc/cpuinfo before cgroup and CPU affinity limits.
+    /// Rules scale by `cpu_cores` instead.
     pub cpu_cores_host: usize,
     pub numa_nodes: usize,
     pub memory_total_gb: u64,
@@ -427,16 +426,19 @@ fn root_run_can_write(path: &str) -> bool {
 
 pub fn gather_system_info() -> Result<SystemInfo> {
     let (cpu_model, host_cores) = read_cpu_info()?;
-    // The effective count is the scaling input every cpu-scaled rule consumes
-    // — inside a cgroup CPU limit those rules would otherwise size their
-    // recommendation for processors the workload can never run on — and the
-    // host count travels with it, so the report says what was clamped.
+    // A task can be pinned to fewer CPUs than its cgroup allows.
+    let status = fs::read("/proc/thread-self/status").unwrap_or_default();
+    let cpu_cores = effective_cpu_cores(
+        host_cores,
+        read_cgroup_cpu_limit_cores(),
+        affinity_cores(&status),
+    );
     let (memory_gb_host, memory_total_gb) = read_memory_total_gb()?;
     Ok(SystemInfo {
         kernel_version: read_kernel_version()?,
         os_distro: read_os_distro(),
         cpu_model,
-        cpu_cores: effective_cpu_cores(host_cores, read_cgroup_cpu_limit_cores()),
+        cpu_cores,
         cpu_cores_host: host_cores,
         numa_nodes: read_numa_nodes(),
         memory_total_gb,
@@ -1158,19 +1160,22 @@ fn cores_from_quota_period(quota: u64, period: u64) -> u64 {
     quota.div_ceil(period)
 }
 
-/// Effective CPU cores: the cgroup limit only when it is a real limit below
-/// the host count; never 0 (a 0 here would mis-scale every cpu-scaled rule,
-/// which is why every cpu-scaled rule consumes this one number). Mirrors
-/// [`effective_memory_gb`]: /proc/cpuinfo counts the host's processors, and a
-/// container with a cpu.max / cfs_quota limit can only run a fraction of
-/// them, so rules scaled by `cpu_cores` sized recommendations for processors
-/// the workload can never run on.
-fn effective_cpu_cores(host_cores: usize, cgroup_cores: u64) -> usize {
-    if cgroup_cores > 0 && (cgroup_cores as usize) < host_cores {
-        cgroup_cores as usize
-    } else {
-        host_cores
-    }
+/// Parse just the list field. The thread name in the same file can contain
+/// non-UTF-8 bytes, and a sparse mask can include very large CPU numbers.
+fn affinity_cores(status: &[u8]) -> u64 {
+    status
+        .split(|&b| b == b'\n')
+        .find_map(|line| line.strip_prefix(b"Cpus_allowed_list:"))
+        .and_then(|list| std::str::from_utf8(list).ok())
+        .map_or(0, cpuset_mask_cpus)
+}
+
+/// Host cores are always positive. Zero means an unavailable or unbounded limit.
+fn effective_cpu_cores(host_cores: usize, cgroup_cores: u64, affinity_cores: u64) -> usize {
+    [cgroup_cores, affinity_cores]
+        .into_iter()
+        .filter(|&limit| limit > 0)
+        .fold(host_cores as u64, u64::min) as usize
 }
 
 fn read_disk_info() -> Result<Vec<DiskInfo>> {
@@ -3064,13 +3069,40 @@ mod tests {
     #[test]
     fn effective_cpu_cores_clamps_to_the_cgroup_limit() {
         // A 2-CPU quota on a 128-core host scales by 2, not 128.
-        assert_eq!(effective_cpu_cores(128, 2), 2);
+        assert_eq!(effective_cpu_cores(128, 2, 0), 2);
         // A single-core quota never floors to 0 — every cpu-scaled rule
         // consumes this number, and a 0 would mis-scale all of them.
-        assert_eq!(effective_cpu_cores(128, 1), 1);
+        assert_eq!(effective_cpu_cores(128, 1, 0), 1);
         // No limit (0) and a limit at/above the host count keep the host.
-        assert_eq!(effective_cpu_cores(8, 0), 8);
-        assert_eq!(effective_cpu_cores(2, 64), 2);
+        assert_eq!(effective_cpu_cores(8, 0, 0), 8);
+        assert_eq!(effective_cpu_cores(2, 64, 0), 2);
+    }
+
+    #[test]
+    fn affinity_can_narrow_the_cpu_budget_without_changing_the_cgroup() {
+        let status = b"Name:\tjob\xff\nCpus_allowed:\t00000081\nCpus_allowed_list:\t0,7\n";
+        let affinity = affinity_cores(status);
+        assert_eq!(affinity, 2);
+        assert_eq!(effective_cpu_cores(64, 0, affinity), 2);
+        assert_eq!(effective_cpu_cores(64, 48, affinity), 2);
+        assert_eq!(effective_cpu_cores(64, 1, affinity), 1);
+        assert_eq!(effective_cpu_cores(1, 48, affinity), 1);
+        assert_eq!(affinity_cores(b"Cpus_allowed_list:\t4-6,1025\n"), 4);
+    }
+
+    #[test]
+    fn unavailable_affinity_keeps_host_and_cgroup_bounds() {
+        for status in [
+            "",
+            "Cpus_allowed:\tff\n",
+            "Cpus_allowed_list:\t\n",
+            "Cpus_allowed_list:\t0-3,?\n",
+        ] {
+            let affinity = affinity_cores(status.as_bytes());
+            assert_eq!(affinity, 0);
+            assert_eq!(effective_cpu_cores(8, 0, affinity), 8);
+            assert_eq!(effective_cpu_cores(8, 2, affinity), 2);
+        }
     }
 
     #[test]
@@ -3335,13 +3367,9 @@ mod tests {
         fs::remove_dir_all(&base).ok();
     }
 
-    /// The two readings a report carries come from one host read and one
-    /// cgroup read: with nothing limiting the process they agree, and with a
-    /// limit they split — the effective value rules scale by takes the limit
-    /// while the host reading stays the host's. The published fields are
-    /// exactly these two numbers.
+    /// With unrestricted affinity, only the cgroup limits bind here.
     #[test]
-    fn a_cgroup_limit_is_the_only_thing_that_splits_the_host_and_effective_readings() {
+    fn cgroup_limits_lower_effective_readings_without_changing_host_totals() {
         let base = std::env::temp_dir().join(format!(
             "ktuner_host_readings_{}_{:?}",
             std::process::id(),
@@ -3370,7 +3398,7 @@ mod tests {
         assert_eq!(cgroup_kb, 0, "the no-limit sentinel is not a limit");
         // The host field the report publishes is this same computation with
         // no limit to apply, so without one the two readings agree.
-        assert_eq!(effective_cpu_cores(host_cores, cgroup_cores), host_cores);
+        assert_eq!(effective_cpu_cores(host_cores, cgroup_cores, 0), host_cores);
         assert_eq!(
             effective_memory_gb(host_kb, cgroup_kb),
             effective_memory_gb(host_kb, 0)
@@ -3380,7 +3408,7 @@ mod tests {
         let cgroup_cores = read_cgroup_cpu_limit_cores_at(&root, &membership);
         let cgroup_kb = read_cgroup_memory_limit_kb_at(&root, &membership);
         let host_gb = effective_memory_gb(host_kb, 0);
-        let effective_cores = effective_cpu_cores(host_cores, cgroup_cores);
+        let effective_cores = effective_cpu_cores(host_cores, cgroup_cores, 0);
         let effective_gb = effective_memory_gb(host_kb, cgroup_kb);
         assert_eq!((effective_cores, effective_gb), (2, 2));
         assert!(

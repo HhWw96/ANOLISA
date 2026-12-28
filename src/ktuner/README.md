@@ -166,12 +166,16 @@ nine collected fields — including the three the disk rules gate on
 (`hidden`, `holders`, `available_schedulers`), so a suggestion those rules
 did not make can be explained from the report alone — and `network`, one
 `name`/`speed_mbps` pair per interface, where `speed_mbps: 0` means the
-speed is unknown, not zero. `cpu_cores` and `memory_gb` are the effective
-values the rules scale by, clamped to the cgroup limits that bind the
-process; `cpu_cores_host` and `memory_gb_host` are the host's own readings —
-equal unless a limit binds, and the larger number when one does. This page's
-examples truncate `disks` and `network`; a real report lists every disk and
-interface it read.
+speed is unknown, not zero. The examples shorten `disks` and `network`.
+A real report lists every disk and interface it read.
+
+The rules use `cpu_cores` and `memory_gb` after applying cgroup limits.
+CPU affinity can further reduce `cpu_cores`. For example, on an eight-CPU
+host with no tighter quota, running ktuner with an affinity of CPUs 0 and 7
+reports two effective CPUs. Run ktuner with the workload's affinity to
+model that restriction. If the allowed CPU list is unavailable, only the
+host and cgroup bounds apply. The host readings `cpu_cores_host` and
+`memory_gb_host` stay unchanged.
 
 `--category` is repeatable: every value keeps its own category (the same
 names as before), and the entries shown are the union of the named
