@@ -10,6 +10,11 @@ ktuner is a rule engine, not an LLM: every recommendation comes from a hard-code
 
 It is designed to be driven by cosh and other ANOLISA-compatible agents as a tool, but the CLI is equally usable by hand.
 
+Use `ktuner check --only vm.page-cluster` to check swap readahead. For a
+swap volume spanning a whole SSD and an HDD partition, KTuner withholds
+the recommendation to set `vm.page-cluster` to 0 when it can identify
+the rotational member in the volume's backing devices.
+
 Disk `rq_affinity` advice respects `threadirqs` boot parameters and PREEMPT_RT. Quoted parameter values do not introduce flags or a `--` separator; parameters after the actual separator are arguments to init.
 
 ---

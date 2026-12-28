@@ -10,6 +10,10 @@ ktuner 是规则引擎，不是 LLM：每条建议都来自读取 `/proc/sys` �
 
 它设计为被 cosh 及其他 ANOLISA 兼容 Agent 作为工具调用，但命令行同样可以手动使用。
 
+运行 `ktuner check --only vm.page-cluster` 可以查看交换区预读建议。
+如果交换卷同时使用一整块 SSD 和机械盘上的分区，KTuner 在底层设备中
+识别出机械盘后，就不会建议将 `vm.page-cluster` 设为 0。
+
 磁盘 `rq_affinity` 建议会考虑 `threadirqs` 启动参数和 PREEMPT_RT。引号内的参数值不会引入独立 flag 或 `--` 分隔符；实际分隔符后的参数属于 init。
 
 ---

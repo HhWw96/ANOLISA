@@ -6134,14 +6134,12 @@ const SYS_CLASS_BLOCK: &str = "/sys/class/block";
 /// (`bd_link_disk_holder()`, v6.6 block/holder.c:33-48: "from holders
 /// directory of the @bdev to the holder @disk", `/sys/block/dm-0/slaves/sda`
 /// and `/sys/block/sda/holders/dm-0`), and the area's I/O goes to that disk,
-/// so it inherits its medium. The holder link is on the whole disk only while
-/// the mapper node claims the disk itself, so a device the inventory cannot
-/// attribute — a mapper node over a partition (the usual LVM layout, a
-/// physical volume on `sda2`), or one stacked on another mapper node — is
-/// followed down its own `slaves` directory instead: the same call links the
-/// holder's `slaves` to each member under the member's own name, a partition
-/// included (v6.6 block/holder.c:103), until a member the inventory backs is
-/// reached. The members' media come from the inventory rather than from the
+/// so it inherits its medium. A mapper node can claim both a whole SSD and
+/// a partition of an HDD. Only the SSD lists the holder at the disk level.
+/// The same call links the holder's `slaves` to each member under its own
+/// name, partitions included (v6.6 block/holder.c:103). Follow those links
+/// even after finding an SSD, since another member may be rotational.
+/// The members' media come from the inventory rather than from the
 /// stacked device's own `rotational`, which a mapper node derives from its
 /// members' flags (v6.6 drivers/md/dm-table.c:1821 and :1984-1987) and would
 /// therefore read a virtual disk that reports rotational=1 as an HDD.
@@ -6195,7 +6193,7 @@ fn swap_on_a_rotational_disk_at(
 const STACK_DEPTH: usize = 8;
 
 /// Whether the block device `name` sits on a rotational disk of the inventory:
-/// the disks that back it by name or as a holder, or, when none does, the
+/// the disks that back it by name or as a holder, together with the
 /// disks under the members its `slaves` directory lists, `depth` levels down.
 /// `None` when no inventory disk is reached that way — a zram node, a member
 /// the inventory does not list, a tree that cannot be read — so the caller
@@ -6206,18 +6204,25 @@ fn device_on_a_rotational_disk(
     sys_class_block: &Path,
     depth: usize,
 ) -> Option<bool> {
-    let mut backing = info
+    let mut resolved = None;
+    for disk in info
         .disks
         .iter()
         .filter(|disk| disk_backs_the_device(disk, name))
-        .peekable();
-    if backing.peek().is_some() {
-        return Some(backing.any(|disk| disk.disk_type == DiskType::HDD));
+    {
+        if disk.disk_type == DiskType::HDD {
+            return Some(true);
+        }
+        resolved = Some(false);
     }
-    let depth = depth.checked_sub(1)?;
-    let members =
-        std::fs::read_dir(sys_class_block.join(OsStr::from_bytes(name)).join("slaves")).ok()?;
-    let mut resolved = None;
+    // Retain a known non-rotational backing even if the walk stops here.
+    let Some(depth) = depth.checked_sub(1) else {
+        return resolved;
+    };
+    let slaves = sys_class_block.join(OsStr::from_bytes(name)).join("slaves");
+    let Ok(members) = std::fs::read_dir(slaves) else {
+        return resolved;
+    };
     for member in members.filter_map(|member| member.ok()) {
         match device_on_a_rotational_disk(
             info,
@@ -20592,6 +20597,9 @@ mod tests {
             ("dm-6", &["nvme0n1p3"][..]),
             ("dm-7", &[][..]),
             ("dm-8", &["dm-8"][..]),
+            ("dm-10", &["nvme0n1", "sdb2"][..]),
+            ("dm-11", &["dm-1", "nvme0n1"][..]),
+            ("dm-12", &["nvme0n1", "vda2"][..]),
         ] {
             let slaves = class.join(device).join("slaves");
             std::fs::create_dir_all(&slaves).unwrap();
@@ -20605,6 +20613,16 @@ mod tests {
         // virtual disk, which the inventory types as an SSD by name whatever
         // its rotational flag says.
         let mut info = make_test_info();
+        // Only the whole NVMe disk has these holders in the inventory.
+        // The other links live on a partition or another mapper node.
+        info.disks[0].holders = vec!["dm-10".into(), "dm-11".into(), "dm-12".into()];
+        // An incomplete walk must retain the known non-rotational backing.
+        for (root, depth) in [(&class, 0), (&dir, STACK_DEPTH)] {
+            assert_eq!(
+                device_on_a_rotational_disk(&info, b"dm-10", root, depth),
+                Some(false)
+            );
+        }
         for (name, disk_type) in [("sdb", DiskType::HDD), ("vda", DiskType::SSD)] {
             let mut disk = info.disks[0].clone();
             disk.name = name.to_string();
@@ -20638,6 +20656,9 @@ mod tests {
                 false,
                 "an LV on a virtual disk the inventory calls an SSD",
             ),
+            ("/dev/dm-10", true, "whole NVMe disk and HDD partition"),
+            ("/dev/dm-11", true, "whole NVMe disk and stacked HDD member"),
+            ("/dev/dm-12", false, "whole NVMe disk and virtual partition"),
             ("/dev/dm-6", false, "an LV on an NVMe partition"),
             ("/dev/dm-7", false, "a mapper node with no listed member"),
             ("/dev/dm-8", false, "a member loop ends at the depth bound"),
