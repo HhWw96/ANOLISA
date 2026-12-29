@@ -808,6 +808,10 @@ JSONL 读取器支持 `message.content` 和顶层 `content` 数组中的内容�
 例如，`git -C src diff` 计入一次检查，`git -C diff status` 中的
 `diff` 是目录名，不计入检查。
 
+用 `command -v`、`command -V`、`type` 或 `which` 查询工具时，仍会记录 exec 调用。
+查询本身不计入测试、差异检查或搜索。例如，`command -v pytest && rg TODO`
+计入一次搜索，测试次数为零。
+
 统计 pytest、git diff 和搜索命令时，读取器会忽略完整且带引号的 `cat` heredoc
 正文，避免把 README 示例计为已执行的检查。结束符之后的命令以及传给 shell 的
 脚本仍会计数；不完整或会展开变量的 heredoc 沿用原有启发式行为。

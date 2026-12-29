@@ -677,6 +677,15 @@ def _matches_scope(command: str, pattern: str, quoted: str) -> bool:
             # Only the first word after -c is a script. The rest is data.
             return bool(args) and _matches_command(args[0], pattern)
         masked = re.sub(quoted, "_", current, flags=re.DOTALL)
+        # A lookup names tools without running them. Match just this simple
+        # command: substitutions and adjacent commands have their own scopes.
+        if re.match(
+            r"\s*(?:(?:if|elif|then|else|while|until|do|!|\{)\s+)*"
+            r"(?:[A-Za-z_]\w*=\S*\s+)*"
+            r"(?:type|(?:\S*/)?which|command\s+(?:-p\s+)*-p*[vV][pvV]*)(?:\s|$)",
+            masked,
+        ):
+            return False
         if "'" in masked or '"' in masked:
             return bool(re.search(pattern, current))
         return bool(re.search(pattern, masked))
