@@ -16,6 +16,11 @@ struct Cli {
 enum Commands {
     /// Diagnose system and output tuning recommendations
     Check {
+        /// Evaluate for this workload while keeping the detected class in the report
+        ///
+        /// Choose memory-intensive, io-throughput, io-latency, network-intensive or mixed.
+        #[arg(long, value_parser = parse_workload)]
+        workload: Option<engine::WorkloadType>,
         /// Keep only this category; may be repeated (the union is kept)
         #[arg(long)]
         category: Vec<String>,
@@ -112,11 +117,12 @@ fn main() {
     };
     let result = match cli.command {
         Commands::Check {
+            workload,
             category: cats,
             conservative,
             exclude,
             only,
-        } => cmd_check(cats, conservative, exclude, only),
+        } => cmd_check(cats, conservative, exclude, only, workload),
         Commands::Tune {
             dry_run,
             conservative,
@@ -190,11 +196,31 @@ fn print_error_json(body: &serde_json::Value) {
     let _ = std::io::Write::write_fmt(&mut stderr, format_args!("{rendered}\n"));
 }
 
+fn parse_workload(value: &str) -> Result<engine::WorkloadType, String> {
+    use engine::WorkloadType;
+    let classes = [
+        WorkloadType::MemoryIntensive,
+        WorkloadType::IoThroughput,
+        WorkloadType::IoLatency,
+        WorkloadType::NetworkIntensive,
+        WorkloadType::Mixed,
+    ];
+    classes
+        .iter()
+        .find(|class| class.to_string() == value)
+        .cloned()
+        .ok_or_else(|| {
+            let names = classes.iter().map(ToString::to_string).collect::<Vec<_>>();
+            format!("expected one of {}", names.join(", "))
+        })
+}
+
 fn cmd_check(
     cats: Vec<String>,
     conservative: bool,
     exclude: Vec<String>,
     only: Vec<String>,
+    requested: Option<engine::WorkloadType>,
 ) -> Result<i32> {
     // The two flags are opposite directions of one instruction, so a run that
     // carried both would have to guess which one wins; refusing is a usage
@@ -207,8 +233,9 @@ fn cmd_check(
         category::validate_category(cat)?;
     }
     let info = detect::gather_system_info()?;
-    let eval = evaluate(&info)?;
-    let workload = engine::classify(&info);
+    let detected = engine::classify(&info);
+    let workload = requested.as_ref().unwrap_or(&detected);
+    let eval = rules::evaluate_with_workload(&info, workload)?;
     let runtime_env = detect::detect_runtime_env();
     let detected_services = services::detect_services(&info);
 
@@ -253,6 +280,9 @@ fn cmd_check(
         "workload": format!("{workload}"),
         "services": detected_services,
     });
+    if requested.is_some() {
+        output["detected_workload"] = json!(detected.to_string());
+    }
     // The selection's inert-name report, and only when it has something to
     // report: a run without the flag keeps the exact key set its consumers
     // already read.
@@ -3557,14 +3587,21 @@ mod tests {
             false,
             vec!["vm.dirty_ratio".to_string()],
             vec!["vm.swappiness".to_string()],
+            None,
         )
         .expect_err("both flags must be refused");
         assert_eq!(
             format!("{err:#}"),
             "check takes either --only or --exclude, not both"
         );
-        let err = cmd_check(vec!["no_such_category".to_string()], false, vec![], vec![])
-            .expect_err("an unknown category is refused");
+        let err = cmd_check(
+            vec!["no_such_category".to_string()],
+            false,
+            vec![],
+            vec![],
+            None,
+        )
+        .expect_err("an unknown category is refused");
         assert!(
             format!("{err:#}").contains("no_such_category"),
             "the category check must be the one that fires without the pair: {err:#}"

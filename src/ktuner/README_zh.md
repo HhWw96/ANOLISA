@@ -65,6 +65,13 @@ sudo ktuner rollback --list --category net   # 预览同一集合
 未完成的恢复仍在 stdout 输出 JSON 计数，并保留回滚记录以便重试；未能删除的持久化文件同样计入失败，
 因为它会在下次启动时重新写入调优值；回滚记录本身未能删除时，`rollback --list` 会继续列出这些已恢复的条目。
 
+准备部署服务时，可用 `--workload` 指定预计负载。报告中的 `workload` 用于本次评估，
+`detected_workload` 保留自动识别的结果。此选项仅适用于只读的 `check`。
+
+```bash
+ktuner check --workload io-latency --only vm.dirty_ratio
+```
+
 ### check 输出
 
 ```json

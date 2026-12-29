@@ -68,6 +68,14 @@ file that survived the cleanup counts as a failure there, because it re-applies
 the tuned values on the next boot, and a ledger that survived keeps
 `rollback --list` reporting the entries of a restore that already ran.
 
+Before starting a service, use `--workload` to assess the planned load.
+The report uses `workload` for the selected class and `detected_workload`
+for the observed class. Only the read-only `check` command accepts this option.
+
+```bash
+ktuner check --workload io-latency --only vm.dirty_ratio
+```
+
 ### check output
 
 ```json
