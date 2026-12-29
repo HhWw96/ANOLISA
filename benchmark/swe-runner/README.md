@@ -956,6 +956,12 @@ The diff counter recognizes Git global options such as `-C`, `-c` and
 `--no-pager`. For example, `git -C src diff` counts as a diff inspection,
 while `git -C diff status` selects a directory named `diff`.
 
+Looking up tools with `command -v`, `command -V`, `type`, or `which` counts as
+an exec call. The lookup itself adds no test, diff or search. For example,
+`command -v pytest && rg TODO` counts one search and no test. A literal
+lookup used as the executable, such as `$(which pytest) -q`, still counts
+as a test invocation.
+
 For pytest, git diff, and search command metrics, the reader ignores literal
 bodies of complete quoted `cat` heredocs so README examples do not count as
 executed checks. Commands after the closing delimiter and scripts passed to

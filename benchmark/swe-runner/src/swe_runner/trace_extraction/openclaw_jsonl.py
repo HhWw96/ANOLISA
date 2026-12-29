@@ -600,11 +600,27 @@ def _strip_literal_cat_heredocs(command: str) -> str:
     return "".join(lines)
 
 
+# A simple command can follow a shell keyword and environment assignments.
+_LOOKUP_PREFIX = (
+    r"[ \t]*(?:(?:if|elif|then|else|while|until|do|!|\{)[ \t]+)*"
+    r"(?:[A-Za-z_]\w*=[^\s;&|()]*[ \t]+)*"
+)
+
+
 def _command_scopes(command: str) -> Iterable[str]:
     """Separate substitutions from the surrounding words without evaluating them."""
     if "$(" not in command and "`" not in command:
         yield command
         return
+
+    # Keep the tool name when a single path lookup supplies the executable,
+    # as in "$(command -v pytest)" -q. An argument such as echo "$(which rg)"
+    # still goes through the usual separate substitution scope.
+    lookup = r"\s*(?:command\s+-v|(?:\S*/)?which|type\s+-[pP])\s+(?:--\s+)?(?P<tool>[\w.-]+)\s*"
+    head = rf'(?P<head>(?:^|[;&|\n(]){_LOOKUP_PREFIX})(?P<quote>"?)'
+    tail = r"(?P=quote)(?=$|[\s;&|)<>])"
+    for opener, closer in ((r"\$\(", r"\)"), ("`", "`")):
+        command = re.sub(head + opener + lookup + closer + tail, r"\g<head>\g<tool>", command)
 
     # Each substitution has its own quoting context. A stack also keeps
     # deeply nested recorded commands off the Python call stack.
@@ -677,6 +693,13 @@ def _matches_scope(command: str, pattern: str, quoted: str) -> bool:
             # Only the first word after -c is a script. The rest is data.
             return bool(args) and _matches_command(args[0], pattern)
         masked = re.sub(quoted, "_", current, flags=re.DOTALL)
+        # A lookup names tools without running them. Match just this simple
+        # command: substitutions and adjacent commands have their own scopes.
+        if re.match(
+            _LOOKUP_PREFIX + r"(?:(?:\S*/)?which|(?:builtin\s+)?(?:type|command\s+(?:-p\s+)*-p*[vV][pvV]*))(?:\s|$)",
+            masked,
+        ):
+            return False
         if "'" in masked or '"' in masked:
             return bool(re.search(pattern, current))
         return bool(re.search(pattern, masked))
