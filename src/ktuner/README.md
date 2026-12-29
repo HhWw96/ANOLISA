@@ -212,6 +212,34 @@ An inert name is echoed instead of failing the run:
 {"counts": {"cpu": 0, "high_confidence": 0, "io": 0, "memory": 0, "network": 0, "performance": 0, "security": 0, "writable": 0}, "environment": "物理机/虚拟机", "predicted_score": 30, "recommendations": [], "score": 30, "services": [], "system": {"cpu_cores": 12, "cpu_cores_host": 12, "cpu_model": "AMD Ryzen 9 7945HX with Radeon Graphics", "disks": [{"available_schedulers": ["none", "mq-deadline", "kyber"], "hidden": false, "holders": [], "name": "sdd", "nr_requests": 950, "read_ahead_kb": 128, "rq_affinity": 1, "scheduler": "none", "type": "HDD"}, {"available_schedulers": ["none", "mq-deadline", "kyber"], "hidden": false, "holders": [], "name": "sdb", "nr_requests": 950, "read_ahead_kb": 128, "rq_affinity": 1, "scheduler": "none", "type": "HDD"}], "kernel": "6.6.87.2-microsoft-standard-WSL2", "memory_gb": 11, "memory_gb_host": 11, "network": [{"name": "eth0", "speed_mbps": 10000}], "numa_nodes": 1, "os_distro": "Ubuntu 24.04.3 LTS"}, "total_checked": 208, "unmatched_only": ["no_such_ktuner_param"], "workload": "mixed"}
 ```
 
+### pressure output
+
+Measure recent CPU, memory and I/O stalls without root access or tuning writes.
+
+```bash
+ktuner pressure
+ktuner pressure --interval-ms 500
+```
+
+The command reads Linux [Pressure Stall Information](https://docs.kernel.org/accounting/psi.html)
+twice, with one wait of `interval_ms` milliseconds (default 1000, minimum 1).
+The scope is the system visible through `/proc/pressure`. A container may see
+host pressure here. The sample does not affect the check score.
+
+For example, an I/O reading of `{"elapsed_us":500120,"some_us":8200,"full_us":1300}`
+means at least one task waited for I/O for 8,200 microseconds during the
+measured interval. The 1,300 microseconds when all active tasks waited
+are already part of that time.
+
+The JSON contains `scope` (`system`), `interval_ms` and one reading each for
+`cpu`, `memory` and `io`. Each reading uses its own monotonic elapsed time and
+the change in cumulative stall counters. A missing or decreasing `some`
+counter makes that reading `null`. A missing or decreasing `full` counter
+makes only `full_us` null. System CPU full pressure is undefined, so its
+`full_us` is always null. Zero means no recorded increase. Exit 0 requires
+at least one usable reading. With none, the command prints a JSON error on
+stderr and exits 2.
+
 ### why output
 
 `ktuner why <param>` explains one parameter. A parameter the rules recommend

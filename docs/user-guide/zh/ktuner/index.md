@@ -206,7 +206,7 @@ CPU 和 128 GiB 内存，作业的 cpuset 只允许使用 2 个 CPU，内存上�
 
 | 命令 | Root | 作用 |
 |------|------|------|
-| `check`、`why` | 否 | 只读诊断；绝不写内核 |
+| `check`、`why`、`pressure` | 否 | 只读诊断；绝不写内核 |
 | `tune --dry-run`、`fix <param> --dry-run` | 否 | 预览改动，不写入 |
 | `tune`、`fix`、`rollback` | 是（`sudo`） | 写 `/proc/sys`；非 root 直接报错。`rollback --list` 只读但同样需要 root（ledger 是 0700 root 目录下的 0600 文件） |
 
@@ -216,6 +216,16 @@ CPU 和 128 GiB 内存，作业的 cpuset 只允许使用 2 个 CPU，内存上�
 - **并发操作**：tune、fix、库导入和 rollback 通过同一把锁串行执行原值读取、写入、账本更新和持久化。过期诊断值不会被用作新的回滚原值；无法读取账本时阻止新写入。此保证不覆盖外部 sysctl 写入者或崩溃恢复。
 - **回滚安全**：已应用的改动会被记录；部分回滚失败时绝不丢弃其余参数的原始值。
 - **无自主 root**：应用或回滚变更需要 root。通过 cosh 调用时，沙箱守卫与权限提示确保任何 `sudo ktuner tune` 都经人工批准才执行。
+
+---
+
+## 采样资源压力
+
+运行 `ktuner pressure --interval-ms 500`，在同一个等待窗口测量系统级 CPU、内存和 I/O 停顿。
+省略选项时默认等待一秒。每项的 `some_us` 与该项的实测间隔 `elapsed_us` 对照，
+其中已包含 `full_us`。系统级 CPU 的 `full_us` 始终为 `null`。
+整项为 `null` 表示缺少可比较的读数，零表示计数没有增加。容器中可能看到宿主机的压力。
+命令不会修改设置。全部读数不可用时，以 JSON 返回错误，退出码为 2。
 
 ---
 
